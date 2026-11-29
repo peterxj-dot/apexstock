@@ -52,6 +52,7 @@ def build_payload() -> dict:
     tga = _load_fred("WTREGEN", pub_lag_days=2)
     rrp = _load_fred("RRPONTSYD", pub_lag_days=1)
     dfii10 = _load_fred("DFII10", pub_lag_days=1)
+    baa10y = _load_fred("BAA10Y", pub_lag_days=1)
 
     walcl_b = walcl / 1000.0 if walcl.median() > 100_000 else walcl
     tga_b = tga / 1000.0 if tga.median() > 10_000 else tga
@@ -66,6 +67,7 @@ def build_payload() -> dict:
 
     nl_full = net_liq_raw.reindex(all_dates).ffill()
     df_full = dfii10.reindex(all_dates.union(dfii10.index)).ffill().reindex(all_dates)
+    baa_full = baa10y.reindex(all_dates.union(baa10y.index)).ffill().reindex(all_dates)
 
     # V3: Pure broad-market QQQ + Macro (zero SMH noise) + DFII10 +42d lag + weekly Friday lock
     nl_s = nl_full.ewm(span=15, adjust=False).mean()
@@ -133,36 +135,101 @@ def build_payload() -> dict:
     )
     strength_full = strength_q.reindex(wk_idx).reindex(all_dates).ffill().fillna(0.4)
 
-    green_15d_full = (state_full == "BOTTOM_EASE").rolling(15, min_periods=1).sum().astype(int)
-    red_15d_full = (state_full == "TOP_SHOCK").rolling(15, min_periods=1).sum().astype(int)
-
-    streak_vals: list[int] = []
-    prev_st = None
-    run_len = 0
-    for st in state_full:
-        if st == prev_st:
-            run_len += 1
-        else:
-            prev_st = st
-            run_len = 1
-        streak_vals.append(run_len)
-    streak_days_full = pd.Series(streak_vals, index=all_dates, dtype=int)
-
-    def _days_since(mask: pd.Series) -> pd.Series:
-        out: list[int | None] = []
-        last_idx: int | None = None
-        for idx_i, flag in enumerate(mask):
-            if bool(flag):
-                last_idx = idx_i
-                out.append(0)
-            elif last_idx is None:
-                out.append(None)
+    def _compute_regime_metrics(st_ser: pd.Series, str_ser: pd.Series) -> dict[str, pd.Series]:
+        g15 = (st_ser == "BOTTOM_EASE").rolling(15, min_periods=1).sum().astype(int)
+        r15 = (st_ser == "TOP_SHOCK").rolling(15, min_periods=1).sum().astype(int)
+        streak_vals: list[int] = []
+        prev_st = None
+        run_len = 0
+        for st_val in st_ser:
+            if st_val == prev_st:
+                run_len += 1
             else:
-                out.append(idx_i - last_idx)
-        return pd.Series(out, index=mask.index, dtype=object)
+                prev_st = st_val
+                run_len = 1
+            streak_vals.append(run_len)
+        streak_ser = pd.Series(streak_vals, index=st_ser.index, dtype=int)
 
-    days_since_red80_full = _days_since((state_full == "TOP_SHOCK") & (strength_full >= 0.799))
-    days_since_green80_full = _days_since((state_full == "BOTTOM_EASE") & (strength_full >= 0.799))
+        def _days_since(mask: pd.Series) -> pd.Series:
+            out: list[int | None] = []
+            last_idx: int | None = None
+            for idx_i, flag in enumerate(mask):
+                if bool(flag):
+                    last_idx = idx_i
+                    out.append(0)
+                elif last_idx is None:
+                    out.append(None)
+                else:
+                    out.append(idx_i - last_idx)
+            return pd.Series(out, index=mask.index, dtype=object)
+
+        return {
+            "streak": streak_ser,
+            "green_15d": g15,
+            "red_15d": r15,
+            "days_since_red80": _days_since((st_ser == "TOP_SHOCK") & (str_ser >= 0.799)),
+            "days_since_green80": _days_since((st_ser == "BOTTOM_EASE") & (str_ser >= 0.799)),
+        }
+
+    m_v3 = _compute_regime_metrics(state_full, strength_full)
+
+    # V4 (ExpB_AddBAA): 4-state mutex + NetLiq relative % + BAA10Y corporate credit spread
+    nl_pct63 = nl_s / nl_s.shift(63) - 1.0
+    nl_pct126 = nl_s / nl_s.shift(126) - 1.0
+    baa_s = baa_full.ewm(span=15, adjust=False).mean()
+    baa_63 = baa_s - baa_s.shift(63)
+    baa_21 = baa_s - baa_s.shift(21)
+    baa_sma126 = baa_s.rolling(126).mean()
+    baa_rising = baa_s > baa_s.shift(10)
+
+    baa_crack = (baa_63 >= 0.35) & (baa_s > baa_sma126)
+    baa_severe = (baa_63 >= 0.49) & (baa_s > baa_sma126)
+    credit_meltdown = (baa_21 >= 0.35) & baa_rising & (baa_s >= 3.50) & (df_63_s >= 0.0)
+
+    dual_macro_shock_v4 = (df_63_lag >= 0.30) & (df_s_lag > df_sma126_lag) & (nl_pct63 < 0.0)
+    single_macro_crack_v4 = (
+        ((df_63_lag >= 0.30) & (df_s_lag > df_sma126_lag))
+        | (nl_pct63 <= -0.030)
+        | ((nl_pct63 < -0.018) & (nl_pct126 < -0.018))
+        | baa_crack
+    ) & (qqq_full < qqq_sma50_full)
+    qqq_trend_break_v4 = (qqq_full < qqq_sma200_full) & ((nl_pct63 < 0.0) | (df_63_lag >= 0.20) | baa_severe)
+    is_top_v4 = dual_macro_shock_v4 | single_macro_crack_v4 | qqq_trend_break_v4 | credit_meltdown
+
+    active_dual_tighten_v4 = (nl_pct63 <= -0.030) & (df_63_s >= 0.20)
+    bot_block_v4 = active_dual_tighten_v4 | credit_meltdown
+    is_bot_v4 = ((qqq_p1y_full <= 10.0) & (~bot_block_v4)) | (
+        ((df_63_s <= -0.25) | (nl_pct63 >= 0.035))
+        & (~credit_meltdown)
+        & ((qqq_full < qqq_sma50_full) | (qqq_p1y_full < 60.0))
+    )
+
+    state_v4_raw = pd.Series("MID_DOWN", index=all_dates)
+    state_v4_raw[qqq_full > qqq_sma50_full] = "MID_UP"
+    state_v4_raw[is_top_v4] = "TOP_SHOCK"
+    state_v4_raw[is_bot_v4] = "BOTTOM_EASE"
+    state_v4_full = state_v4_raw.reindex(wk_idx).reindex(all_dates).ffill().fillna("MID_UP")
+
+    top_nl_v4 = ((-nl_pct63 - 0.010) / 0.060).clip(0.0, 1.0).fillna(0.0)
+    top_baa_v4 = ((baa_63 - 0.20) / 0.65).clip(0.0, 1.0).fillna(0.0)
+    top_melt_v4 = credit_meltdown.astype(float) * 0.30
+    str_top_v4 = (0.20 + 0.40 * top_df + 0.35 * top_nl_v4 + 0.35 * top_baa_v4 + top_tr + top_melt_v4).clip(0.20, 1.0)
+
+    bot_nl_v4 = ((nl_pct63 - 0.025) / 0.075).clip(0.0, 1.0).fillna(0.0)
+    bot_max_v4 = np.maximum(bot_p, np.maximum(bot_df, bot_nl_v4))
+    str_bot_v4 = (0.20 + 0.60 * bot_max_v4 + 0.20 * (bot_p + bot_df + bot_nl_v4).clip(0.0, 1.0)).clip(0.20, 1.0)
+
+    strength_v4_raw = pd.Series(0.4, index=all_dates, dtype=float)
+    strength_v4_raw[state_v4_raw == "MID_DOWN"] = str_dn[state_v4_raw == "MID_DOWN"]
+    strength_v4_raw[state_v4_raw == "MID_UP"] = str_up[state_v4_raw == "MID_UP"]
+    strength_v4_raw[state_v4_raw == "TOP_SHOCK"] = str_top_v4[state_v4_raw == "TOP_SHOCK"]
+    strength_v4_raw[state_v4_raw == "BOTTOM_EASE"] = str_bot_v4[state_v4_raw == "BOTTOM_EASE"]
+    strength_v4_q = pd.Series(
+        np.clip(np.round(strength_v4_raw.to_numpy(dtype=float) * 5.0) / 5.0, 0.2, 1.0),
+        index=all_dates,
+    )
+    strength_v4_full = strength_v4_q.reindex(wk_idx).reindex(all_dates).ffill().fillna(0.4)
+    m_v4 = _compute_regime_metrics(state_v4_full, strength_v4_full)
 
     qqq = qqq_full.reindex(dates)
     smh = smh_full.reindex(dates)
@@ -172,13 +239,22 @@ def build_payload() -> dict:
     smh_sma200 = smh_sma200_full.reindex(dates)
     net_liq = nl_full.reindex(dates)
     dfii = df_full.reindex(dates)
+    baa_d = baa_full.reindex(dates)
     state = state_full.reindex(dates)
     strength = strength_full.reindex(dates)
-    state_streak = streak_days_full.reindex(dates)
-    green_15d = green_15d_full.reindex(dates)
-    red_15d = red_15d_full.reindex(dates)
-    days_since_red80 = days_since_red80_full.reindex(dates)
-    days_since_green80 = days_since_green80_full.reindex(dates)
+    state_streak = m_v3["streak"].reindex(dates)
+    green_15d = m_v3["green_15d"].reindex(dates)
+    red_15d = m_v3["red_15d"].reindex(dates)
+    days_since_red80 = m_v3["days_since_red80"].reindex(dates)
+    days_since_green80 = m_v3["days_since_green80"].reindex(dates)
+
+    state_v4 = state_v4_full.reindex(dates)
+    strength_v4 = strength_v4_full.reindex(dates)
+    state_streak_v4 = m_v4["streak"].reindex(dates)
+    green_15d_v4 = m_v4["green_15d"].reindex(dates)
+    red_15d_v4 = m_v4["red_15d"].reindex(dates)
+    days_since_red80_v4 = m_v4["days_since_red80"].reindex(dates)
+    days_since_green80_v4 = m_v4["days_since_green80"].reindex(dates)
 
     # +60 calendar day shifted Net Liquidity projection series (for visual lead alignment)
     lead_dates = [d + pd.Timedelta(days=60) for d in dates]
@@ -208,9 +284,14 @@ def build_payload() -> dict:
         lead_status, lead_tone = "双破200日线 · 出清避险", "hold"
 
     rate_shock = (df_last > df_sma126) and (df_chg63 >= 0.35)
+    baa_last = float(baa_d.iloc[-1])
+    baa_chg63 = float(baa_last - baa_d.iloc[-64]) if len(baa_d) > 64 else 0.0
     cur_state = str(state.iloc[-1])
     cur_ds_red80 = days_since_red80.iloc[-1]
     cur_ds_green80 = days_since_green80.iloc[-1]
+    cur_state_v4 = str(state_v4.iloc[-1])
+    cur_ds_red80_v4 = days_since_red80_v4.iloc[-1]
+    cur_ds_green80_v4 = days_since_green80_v4.iloc[-1]
 
     return {
         "generated_at": pd.Timestamp.now(tz="Asia/Tokyo").strftime("%Y-%m-%d %H:%M %Z"),
@@ -225,6 +306,8 @@ def build_payload() -> dict:
             "net_liq_chg63_b": round(nl_chg63, 1),
             "dfii10": round(df_last, 2),
             "dfii10_chg63": round(df_chg63, 2),
+            "baa10y": round(baa_last, 2),
+            "baa10y_chg63": round(baa_chg63, 2),
             "rate_shock": bool(rate_shock),
             "lead_status": lead_status,
             "lead_tone": lead_tone,
@@ -235,6 +318,13 @@ def build_payload() -> dict:
             "cur_red_15d": int(red_15d.iloc[-1]),
             "cur_days_since_red80": None if cur_ds_red80 is None or pd.isna(cur_ds_red80) else int(cur_ds_red80),
             "cur_days_since_green80": None if cur_ds_green80 is None or pd.isna(cur_ds_green80) else int(cur_ds_green80),
+            "cur_state_v4": cur_state_v4,
+            "cur_strength_v4": round(float(strength_v4.iloc[-1]), 2),
+            "cur_streak_days_v4": int(state_streak_v4.iloc[-1]),
+            "cur_green_15d_v4": int(green_15d_v4.iloc[-1]),
+            "cur_red_15d_v4": int(red_15d_v4.iloc[-1]),
+            "cur_days_since_red80_v4": None if cur_ds_red80_v4 is None or pd.isna(cur_ds_red80_v4) else int(cur_ds_red80_v4),
+            "cur_days_since_green80_v4": None if cur_ds_green80_v4 is None or pd.isna(cur_ds_green80_v4) else int(cur_ds_green80_v4),
         },
         "dates": [d.strftime("%Y-%m-%d") for d in dates],
         "lead_dates": lead_dates_str,
@@ -253,6 +343,13 @@ def build_payload() -> dict:
         "red_15d": [int(x) for x in red_15d],
         "days_since_red80": [None if x is None or pd.isna(x) else int(x) for x in days_since_red80],
         "days_since_green80": [None if x is None or pd.isna(x) else int(x) for x in days_since_green80],
+        "states_v4": [str(x) for x in state_v4],
+        "state_strength_v4": [round(float(x), 2) for x in strength_v4],
+        "state_streak_v4": [int(x) for x in state_streak_v4],
+        "green_15d_v4": [int(x) for x in green_15d_v4],
+        "red_15d_v4": [int(x) for x in red_15d_v4],
+        "days_since_red80_v4": [None if x is None or pd.isna(x) else int(x) for x in days_since_red80_v4],
+        "days_since_green80_v4": [None if x is None or pd.isna(x) else int(x) for x in days_since_green80_v4],
     }
 
 
@@ -397,6 +494,25 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       </div>
       <div id="regimeStatusBar" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px;"></div>
       <div id="regimeChart" style="width:100%;height:440px;"></div>
+    </div>
+
+    <div class="card">
+      <div style="margin-bottom:8px;">
+        <div style="font-size:15px;font-weight:700;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;">
+          <span>非线性宏观四态背景色带 V4（水 NetLiq% + 息 DFII10 + 信 BAA10Y 三足鼎立）× QQQ / SMH / SOXL / TQQQ 走势对照</span>
+          <span id="baaTag" style="font-size:12px;font-weight:600;color:var(--text-sec);"></span>
+        </div>
+        <div style="font-size:12px;color:var(--muted);display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:4px;">
+          <span>色带深浅 = 当周强度（浅→深）：</span>
+          <span style="display:inline-flex;align-items:center;gap:5px;"><i style="display:inline-block;width:28px;height:10px;border-radius:3px;background:linear-gradient(90deg,rgba(20,202,116,0.12),rgba(20,202,116,0.52));"></i>绿 底部/宽松强度</span>
+          <span style="display:inline-flex;align-items:center;gap:5px;"><i style="display:inline-block;width:28px;height:10px;border-radius:3px;background:linear-gradient(90deg,rgba(0,194,255,0.08),rgba(0,194,255,0.38));"></i>蓝 加速/乖离热度</span>
+          <span style="display:inline-flex;align-items:center;gap:5px;"><i style="display:inline-block;width:28px;height:10px;border-radius:3px;background:linear-gradient(90deg,rgba(253,181,42,0.10),rgba(253,181,42,0.38));"></i>黄 回调深度</span>
+          <span style="display:inline-flex;align-items:center;gap:5px;"><i style="display:inline-block;width:28px;height:10px;border-radius:3px;background:linear-gradient(90deg,rgba(255,90,121,0.12),rgba(255,90,121,0.52));"></i>红 冲击杀伤烈度</span>
+          <span style="color:var(--text-sec);">| 较V3新增：NetLiq改百分比 + BAA10Y信用刹车</span>
+        </div>
+      </div>
+      <div id="regimeStatusBarV4" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px;"></div>
+      <div id="regimeChartV4" style="width:100%;height:440px;"></div>
     </div>
   </div>
 
@@ -578,153 +694,190 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 
       Plotly.react("mainChart", traces, layout, { responsive: true, displayModeBar: false });
 
-      // Second chart: QQQ + SMH + 4-State Regime Background Bands (gradient opacity by intensity)
+      const baaChgStr = `${S.baa10y_chg63 >= 0 ? "+" : ""}${S.baa10y_chg63.toFixed(2)}%`;
+      document.getElementById("baaTag").textContent = `BAA10Y 信用利差 ${S.baa10y.toFixed(2)}% (63日 ${baaChgStr})`;
+
+      // Second & Third charts: V3 & V4 4-State Regime Background Bands
       const STATE_META = {
         BOTTOM_EASE: { label: "BOTTOM_EASE (底部/强力宽松)", rgb: "20, 202, 116", minA: 0.09, maxA: 0.36, tone: "buy" },
         MID_UP:      { label: "MID_UP (中间顺风上涨)",      rgb: "0, 194, 255",  minA: 0.05, maxA: 0.23, tone: "buy" },
         MID_DOWN:    { label: "MID_DOWN (无冲击回调)",      rgb: "253, 181, 42", minA: 0.07, maxA: 0.24, tone: "hold" },
         TOP_SHOCK:   { label: "TOP_SHOCK (顶部/冲击避险)",  rgb: "255, 90, 121", minA: 0.09, maxA: 0.36, tone: "sell" },
       };
-      const curMeta = STATE_META[S.cur_state] || STATE_META.MID_DOWN;
-      const curStrPct = Math.round((S.cur_strength || 0.4) * 100);
-      const curStreak = S.cur_streak_days || 1;
-      const curG15 = S.cur_green_15d ?? 0;
-      const curR15 = S.cur_red_15d ?? 0;
-      const curDsRed80 = S.cur_days_since_red80;
-      const curDsGreen80 = S.cur_days_since_green80;
 
-      const g15Tone = curG15 > 0 ? "buy" : (curR15 >= 10 ? "sell" : "neutral");
-      let red80Text, red80Tone;
-      if (curDsRed80 === 0) {
-        red80Text = "当前处于红≥80%";
-        red80Tone = "sell";
-      } else if (curDsRed80 === null || curDsRed80 === undefined) {
-        red80Text = "脱离红≥80%：无记录";
-        red80Tone = "neutral";
-      } else {
-        red80Text = `脱离红≥80%：${curDsRed80} 交易日`;
-        red80Tone = curDsRed80 <= 15 ? "hold" : "neutral";
-      }
+      function renderRegimeChart(barId, chartId, curSnap, seq) {
+        const curMeta = STATE_META[curSnap.state] || STATE_META.MID_DOWN;
+        const curStrPct = Math.round((curSnap.strength || 0.4) * 100);
+        const curStreak = curSnap.streak || 1;
+        const curG15 = curSnap.g15 ?? 0;
+        const curR15 = curSnap.r15 ?? 0;
+        const curDsRed80 = curSnap.dsRed80;
+        const curDsGreen80 = curSnap.dsGreen80;
 
-      let green80Text, green80Tone;
-      if (curDsGreen80 === 0) {
-        green80Text = "当前处于绿≥80%";
-        green80Tone = "buy";
-      } else if (curDsGreen80 === null || curDsGreen80 === undefined) {
-        green80Text = "脱离绿≥80%：无记录";
-        green80Tone = "neutral";
-      } else {
-        green80Text = `脱离绿≥80%：${curDsGreen80} 交易日`;
-        green80Tone = curDsGreen80 <= 15 ? "buy" : "neutral";
-      }
-
-      const soxlMacroConfirmed = curG15 > 0 || (curDsGreen80 !== null && curDsGreen80 !== undefined && curDsGreen80 <= 15);
-      const soxlConfirmText = soxlMacroConfirmed ? "SOXL买点宏观：已获绿带确认" : "SOXL买点宏观：未确认（近15日0绿）";
-      const soxlConfirmTone = soxlMacroConfirmed ? "buy" : (S.cur_state === "TOP_SHOCK" ? "sell" : "neutral");
-
-      document.getElementById("regimeStatusBar").innerHTML = [
-        `<span class="pill pill-${curMeta.tone}">当前状态：${curMeta.label} · 强度 ${curStrPct}% · 持续 ${curStreak} 交易日</span>`,
-        `<span class="pill pill-${g15Tone}">前15日绿 ${curG15}天 / 红 ${curR15}天</span>`,
-        `<span class="pill pill-${red80Tone}">${red80Text}</span>`,
-        `<span class="pill pill-${green80Tone}">${green80Text}</span>`,
-        `<span class="pill pill-${soxlConfirmTone}">${soxlConfirmText}</span>`,
-      ].join("");
-
-      const stSlice = DATA.states.slice(i0);
-      const strSlice = (DATA.state_strength || []).slice(i0);
-      const streakSlice = (DATA.state_streak || []).slice(i0);
-      const g15Slice = (DATA.green_15d || []).slice(i0);
-      const r15Slice = (DATA.red_15d || []).slice(i0);
-      const dsRed80Slice = (DATA.days_since_red80 || []).slice(i0);
-      const dsGreen80Slice = (DATA.days_since_green80 || []).slice(i0);
-      const regShapes = [];
-      let segStart = 0;
-      for (let k = 1; k <= stSlice.length; k++) {
-        const changed = k === stSlice.length || stSlice[k] !== stSlice[segStart] || strSlice[k] !== strSlice[segStart];
-        if (changed) {
-          const stKey = stSlice[segStart];
-          const meta = STATE_META[stKey];
-          if (meta) {
-            const sVal = strSlice[segStart] !== undefined ? strSlice[segStart] : 0.6;
-            const normS = Math.max(0, Math.min(1, (sVal - 0.2) / 0.8));
-            const alpha = +(meta.minA + (meta.maxA - meta.minA) * normS).toFixed(3);
-            regShapes.push({
-              type: "rect",
-              xref: "x",
-              yref: "paper",
-              x0: d[segStart],
-              x1: d[Math.min(k, d.length - 1)],
-              y0: 0,
-              y1: 1,
-              fillcolor: `rgba(${meta.rgb}, ${alpha})`,
-              line: { width: 0 },
-              layer: "below",
-            });
-          }
-          segStart = k;
+        const g15Tone = curG15 > 0 ? "buy" : (curR15 >= 10 ? "sell" : "neutral");
+        let red80Text, red80Tone;
+        if (curDsRed80 === 0) {
+          red80Text = "当前处于红≥80%";
+          red80Tone = "sell";
+        } else if (curDsRed80 === null || curDsRed80 === undefined) {
+          red80Text = "脱离红≥80%：无记录";
+          red80Tone = "neutral";
+        } else {
+          red80Text = `脱离红≥80%：${curDsRed80} 交易日`;
+          red80Tone = curDsRed80 <= 15 ? "hold" : "neutral";
         }
+
+        let green80Text, green80Tone;
+        if (curDsGreen80 === 0) {
+          green80Text = "当前处于绿≥80%";
+          green80Tone = "buy";
+        } else if (curDsGreen80 === null || curDsGreen80 === undefined) {
+          green80Text = "脱离绿≥80%：无记录";
+          green80Tone = "neutral";
+        } else {
+          green80Text = `脱离绿≥80%：${curDsGreen80} 交易日`;
+          green80Tone = curDsGreen80 <= 15 ? "buy" : "neutral";
+        }
+
+        const soxlMacroConfirmed = curG15 > 0 || (curDsGreen80 !== null && curDsGreen80 !== undefined && curDsGreen80 <= 15);
+        const soxlConfirmText = soxlMacroConfirmed ? "SOXL买点宏观：已获绿带确认" : "SOXL买点宏观：未确认（近15日0绿）";
+        const soxlConfirmTone = soxlMacroConfirmed ? "buy" : (curSnap.state === "TOP_SHOCK" ? "sell" : "neutral");
+
+        document.getElementById(barId).innerHTML = [
+          `<span class="pill pill-${curMeta.tone}">当前状态：${curMeta.label} · 强度 ${curStrPct}% · 持续 ${curStreak} 交易日</span>`,
+          `<span class="pill pill-${g15Tone}">前15日绿 ${curG15}天 / 红 ${curR15}天</span>`,
+          `<span class="pill pill-${red80Tone}">${red80Text}</span>`,
+          `<span class="pill pill-${green80Tone}">${green80Text}</span>`,
+          `<span class="pill pill-${soxlConfirmTone}">${soxlConfirmText}</span>`,
+        ].join("");
+
+        const stSlice = seq.states.slice(i0);
+        const strSlice = (seq.strength || []).slice(i0);
+        const streakSlice = (seq.streak || []).slice(i0);
+        const g15Slice = (seq.g15 || []).slice(i0);
+        const r15Slice = (seq.r15 || []).slice(i0);
+        const dsRed80Slice = (seq.dsRed80 || []).slice(i0);
+        const dsGreen80Slice = (seq.dsGreen80 || []).slice(i0);
+
+        const regShapes = [];
+        let segStart = 0;
+        for (let k = 1; k <= stSlice.length; k++) {
+          const changed = k === stSlice.length || stSlice[k] !== stSlice[segStart] || strSlice[k] !== strSlice[segStart];
+          if (changed) {
+            const stKey = stSlice[segStart];
+            const meta = STATE_META[stKey];
+            if (meta) {
+              const sVal = strSlice[segStart] !== undefined ? strSlice[segStart] : 0.6;
+              const normS = Math.max(0, Math.min(1, (sVal - 0.2) / 0.8));
+              const alpha = +(meta.minA + (meta.maxA - meta.minA) * normS).toFixed(3);
+              regShapes.push({
+                type: "rect",
+                xref: "x",
+                yref: "paper",
+                x0: d[segStart],
+                x1: d[Math.min(k, d.length - 1)],
+                y0: 0,
+                y1: 1,
+                fillcolor: `rgba(${meta.rgb}, ${alpha})`,
+                line: { width: 0 },
+                layer: "below",
+              });
+            }
+            segStart = k;
+          }
+        }
+
+        const fmtDaysSince = v => (v === 0 ? "当日" : (v === null || v === undefined ? "无" : `${v}天`));
+        const stTexts = stSlice.map((s, idx2) => {
+          const lbl = STATE_META[s] ? STATE_META[s].label : s;
+          const sv = strSlice[idx2] !== undefined ? strSlice[idx2] : 0.6;
+          const sd = streakSlice[idx2] !== undefined ? streakSlice[idx2] : 1;
+          const g15 = g15Slice[idx2] !== undefined ? g15Slice[idx2] : 0;
+          const r15 = r15Slice[idx2] !== undefined ? r15Slice[idx2] : 0;
+          const dr = fmtDaysSince(dsRed80Slice[idx2]);
+          const dg = fmtDaysSince(dsGreen80Slice[idx2]);
+          return `${lbl} · ${Math.round(sv * 100)}% (持续${sd}天) | 近15日绿${g15}/红${r15} | 离红≥80%:${dr} · 离绿≥80%:${dg}`;
+        });
+        const regTraces = [
+          {
+            type: "scatter", mode: "lines", name: `QQQ${isNorm ? " (起点=100)" : " ($)"}`,
+            x: d, y: qY, text: stTexts, line: { color: "#00C2FF", width: 2.2 },
+            hovertemplate: (isNorm ? "QQQ: %{y:.1f}" : "QQQ: $%{y:,.2f}") + " | %{text}<extra></extra>",
+          },
+          {
+            type: "scatter", mode: "lines", name: `SMH${isNorm ? " (起点=100)" : " ($)"}`,
+            x: d, y: sY, line: { color: "#CB3CFF", width: 2.0 },
+            hovertemplate: isNorm ? "SMH: %{y:.1f}<extra></extra>" : "SMH: $%{y:,.2f}<extra></extra>",
+          },
+        ];
+        if (showSoxl && xY.length) {
+          regTraces.push({
+            type: "scatter", mode: "lines", name: `SOXL (3x${isNorm ? ", 起点=100" : ", $"})`,
+            x: d, y: xY, line: { color: "#FDB52A", width: 1.7, dash: "solid" },
+            hovertemplate: isNorm ? "SOXL: %{y:.1f}<extra></extra>" : "SOXL: $%{y:,.2f}<extra></extra>",
+          });
+        }
+        if (showTqqq && tY.length) {
+          regTraces.push({
+            type: "scatter", mode: "lines", name: `TQQQ (3x${isNorm ? ", 起点=100" : ", $"})`,
+            x: d, y: tY, line: { color: "#4ADE80", width: 1.7, dash: "solid" },
+            hovertemplate: isNorm ? "TQQQ: %{y:.1f}<extra></extra>" : "TQQQ: $%{y:,.2f}<extra></extra>",
+          });
+        }
+        if (showSma200) {
+          regTraces.push(
+            { type: "scatter", mode: "lines", name: "QQQ 200SMA", x: d, y: qsY, line: { color: "rgba(0,194,255,0.45)", width: 1.2, dash: "dash" } },
+            { type: "scatter", mode: "lines", name: "SMH 200SMA", x: d, y: ssY, line: { color: "rgba(203,60,255,0.45)", width: 1.2, dash: "dash" } }
+          );
+        }
+        const regLayout = {
+          paper_bgcolor: "rgba(0,0,0,0)",
+          plot_bgcolor: "rgba(8,16,40,0.45)",
+          font: { color: "#D1DBF9", size: 11 },
+          margin: { l: 55, r: 24, t: 14, b: 36 },
+          hovermode: "x unified",
+          legend: { orientation: "h", x: 0, y: 1.08, font: { size: 11 } },
+          xaxis: { gridcolor: "rgba(52,59,79,0.40)", showspikes: true },
+          yaxis: {
+            title: isNorm ? "归一化指数 (起点=100)" : "价格 (LOG $)",
+            type: isNorm ? "linear" : "log",
+            gridcolor: "rgba(52,59,79,0.40)",
+            tickprefix: isNorm ? "" : "$",
+          },
+          shapes: regShapes,
+        };
+        Plotly.react(chartId, regTraces, regLayout, { responsive: true, displayModeBar: false });
       }
 
-      const fmtDaysSince = v => (v === 0 ? "当日" : (v === null || v === undefined ? "无" : `${v}天`));
-      const stTexts = stSlice.map((s, idx2) => {
-        const lbl = STATE_META[s] ? STATE_META[s].label : s;
-        const sv = strSlice[idx2] !== undefined ? strSlice[idx2] : 0.6;
-        const sd = streakSlice[idx2] !== undefined ? streakSlice[idx2] : 1;
-        const g15 = g15Slice[idx2] !== undefined ? g15Slice[idx2] : 0;
-        const r15 = r15Slice[idx2] !== undefined ? r15Slice[idx2] : 0;
-        const dr = fmtDaysSince(dsRed80Slice[idx2]);
-        const dg = fmtDaysSince(dsGreen80Slice[idx2]);
-        return `${lbl} · ${Math.round(sv * 100)}% (持续${sd}天) | 近15日绿${g15}/红${r15} | 离红≥80%:${dr} · 离绿≥80%:${dg}`;
-      });
-      const regTraces = [
+      renderRegimeChart(
+        "regimeStatusBar",
+        "regimeChart",
         {
-          type: "scatter", mode: "lines", name: `QQQ${isNorm ? " (起点=100)" : " ($)"}`,
-          x: d, y: qY, text: stTexts, line: { color: "#00C2FF", width: 2.2 },
-          hovertemplate: (isNorm ? "QQQ: %{y:.1f}" : "QQQ: $%{y:,.2f}") + " | %{text}<extra></extra>",
+          state: S.cur_state, strength: S.cur_strength, streak: S.cur_streak_days,
+          g15: S.cur_green_15d, r15: S.cur_red_15d,
+          dsRed80: S.cur_days_since_red80, dsGreen80: S.cur_days_since_green80,
         },
         {
-          type: "scatter", mode: "lines", name: `SMH${isNorm ? " (起点=100)" : " ($)"}`,
-          x: d, y: sY, line: { color: "#CB3CFF", width: 2.0 },
-          hovertemplate: isNorm ? "SMH: %{y:.1f}<extra></extra>" : "SMH: $%{y:,.2f}<extra></extra>",
+          states: DATA.states, strength: DATA.state_strength, streak: DATA.state_streak,
+          g15: DATA.green_15d, r15: DATA.red_15d,
+          dsRed80: DATA.days_since_red80, dsGreen80: DATA.days_since_green80,
+        }
+      );
+
+      renderRegimeChart(
+        "regimeStatusBarV4",
+        "regimeChartV4",
+        {
+          state: S.cur_state_v4, strength: S.cur_strength_v4, streak: S.cur_streak_days_v4,
+          g15: S.cur_green_15d_v4, r15: S.cur_red_15d_v4,
+          dsRed80: S.cur_days_since_red80_v4, dsGreen80: S.cur_days_since_green80_v4,
         },
-      ];
-      if (showSoxl && xY.length) {
-        regTraces.push({
-          type: "scatter", mode: "lines", name: `SOXL (3x${isNorm ? ", 起点=100" : ", $"})`,
-          x: d, y: xY, line: { color: "#FDB52A", width: 1.7, dash: "solid" },
-          hovertemplate: isNorm ? "SOXL: %{y:.1f}<extra></extra>" : "SOXL: $%{y:,.2f}<extra></extra>",
-        });
-      }
-      if (showTqqq && tY.length) {
-        regTraces.push({
-          type: "scatter", mode: "lines", name: `TQQQ (3x${isNorm ? ", 起点=100" : ", $"})`,
-          x: d, y: tY, line: { color: "#4ADE80", width: 1.7, dash: "solid" },
-          hovertemplate: isNorm ? "TQQQ: %{y:.1f}<extra></extra>" : "TQQQ: $%{y:,.2f}<extra></extra>",
-        });
-      }
-      if (showSma200) {
-        regTraces.push(
-          { type: "scatter", mode: "lines", name: "QQQ 200SMA", x: d, y: qsY, line: { color: "rgba(0,194,255,0.45)", width: 1.2, dash: "dash" } },
-          { type: "scatter", mode: "lines", name: "SMH 200SMA", x: d, y: ssY, line: { color: "rgba(203,60,255,0.45)", width: 1.2, dash: "dash" } }
-        );
-      }
-      const regLayout = {
-        paper_bgcolor: "rgba(0,0,0,0)",
-        plot_bgcolor: "rgba(8,16,40,0.45)",
-        font: { color: "#D1DBF9", size: 11 },
-        margin: { l: 55, r: 24, t: 14, b: 36 },
-        hovermode: "x unified",
-        legend: { orientation: "h", x: 0, y: 1.08, font: { size: 11 } },
-        xaxis: { gridcolor: "rgba(52,59,79,0.40)", showspikes: true },
-        yaxis: {
-          title: isNorm ? "归一化指数 (起点=100)" : "价格 (LOG $)",
-          type: isNorm ? "linear" : "log",
-          gridcolor: "rgba(52,59,79,0.40)",
-          tickprefix: isNorm ? "" : "$",
-        },
-        shapes: regShapes,
-      };
-      Plotly.react("regimeChart", regTraces, regLayout, { responsive: true, displayModeBar: false });
+        {
+          states: DATA.states_v4, strength: DATA.state_strength_v4, streak: DATA.state_streak_v4,
+          g15: DATA.green_15d_v4, r15: DATA.red_15d_v4,
+          dsRed80: DATA.days_since_red80_v4, dsGreen80: DATA.days_since_green80_v4,
+        }
+      );
     }
 
     document.getElementById("rangeBtns").addEventListener("click", e => {
