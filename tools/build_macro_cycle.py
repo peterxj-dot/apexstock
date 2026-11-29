@@ -405,6 +405,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       border-radius: 999px; font-size: 11px; font-weight: 600; white-space: nowrap;
     }
     .pill-buy { background: rgba(20,202,116,0.16); color: var(--green); border: 1px solid rgba(20,202,116,0.35); }
+    .pill-blue { background: rgba(0,194,255,0.16); color: var(--cyan); border: 1px solid rgba(0,194,255,0.35); }
     .pill-hold { background: rgba(253,181,42,0.16); color: var(--amber); border: 1px solid rgba(253,181,42,0.35); }
     .pill-sell { background: rgba(255,90,121,0.16); color: var(--red); border: 1px solid rgba(255,90,121,0.35); }
     .pill-neutral { background: rgba(126,137,172,0.14); color: var(--text-sec); border: 1px solid rgba(126,137,172,0.3); }
@@ -419,6 +420,18 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     .kpi-sub { font-size: 12px; color: var(--text-sec); margin-top: 4px; }
     .plot-box { width: 100%; height: 560px; }
     .legend-hint { font-size: 12px; color: var(--muted); margin-top: 8px; display: flex; flex-wrap: wrap; gap: 16px; }
+    .rule-box {
+      margin-top: 12px; padding: 12px 14px; border-radius: 10px;
+      background: rgba(8,16,40,0.65); border: 1px solid rgba(52,59,79,0.85);
+    }
+    .rule-title { font-size: 12px; font-weight: 700; color: var(--text); margin-bottom: 8px; }
+    .rule-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+    @media (max-width: 900px) { .rule-grid { grid-template-columns: 1fr; } }
+    .rule-item {
+      font-size: 12px; color: var(--text-sec); line-height: 1.55;
+      padding: 8px 10px; border-radius: 8px; background: rgba(11,23,57,0.7); border: 1px solid rgba(52,59,79,0.55);
+    }
+    .rule-item b { display: block; margin-bottom: 2px; }
   </style>
 </head>
 <body>
@@ -513,6 +526,23 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       </div>
       <div id="regimeStatusBarV4" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px;"></div>
       <div id="regimeChartV4" style="width:100%;height:440px;"></div>
+      <div class="rule-box">
+        <div class="rule-title">📌 实盘执行铁律（V4 宏观买点确认：最好绿线、至少蓝线、纯红绝不进）</div>
+        <div class="rule-grid">
+          <div class="rule-item">
+            <b style="color:#14CA74">🟢 最好绿线（或近15日刚出过绿）</b>
+            <code>BOTTOM_EASE</code> 当日或前 15 交易日内有绿（含离 <code>绿≥80% ≤ 15</code> 天，兼容右侧买点微滞后如 16-02 / 19-01）+ 主策略触发 = 最高胜率大底共振（历史 5/5）。
+          </div>
+          <div class="rule-item">
+            <b style="color:#00C2FF">🔵 至少蓝线（防无绿底踏空）</b>
+            若遇到大盘浅回调（-10% ~ -14%）全程未出绿线（如 26-03），须等退出红带并切回 <code>MID_UP</code> 蓝线 + SOXL 主策略右侧信号再上车。
+          </div>
+          <div class="rule-item">
+            <b style="color:#FF5A79">🔴 纯红绝不进（防腰斩铁律）</b>
+            处于 <code>TOP_SHOCK</code> 且前 15 日 <code>0</code> 绿时严禁抄底接飞刀（避开 08-10 雷曼与 22-05 半山腰假底）；卖点仍交由 SOXL 主策略 <code>TP3h</code> 主动止盈，不等红带。
+          </div>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -740,8 +770,20 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         }
 
         const soxlMacroConfirmed = curG15 > 0 || (curDsGreen80 !== null && curDsGreen80 !== undefined && curDsGreen80 <= 15);
-        const soxlConfirmText = soxlMacroConfirmed ? "SOXL买点宏观：已获绿带确认" : "SOXL买点宏观：未确认（近15日0绿）";
-        const soxlConfirmTone = soxlMacroConfirmed ? "buy" : (curSnap.state === "TOP_SHOCK" ? "sell" : "neutral");
+        let soxlConfirmText, soxlConfirmTone;
+        if (soxlMacroConfirmed) {
+          soxlConfirmText = "SOXL买点宏观：绿带确认（可按主策略执行）";
+          soxlConfirmTone = "buy";
+        } else if (curSnap.state === "MID_UP") {
+          soxlConfirmText = "SOXL买点宏观：蓝带顺势（无绿防踏空可跟进）";
+          soxlConfirmTone = "blue";
+        } else if (curSnap.state === "MID_DOWN") {
+          soxlConfirmText = "SOXL买点宏观：黄带观望（等绿线或切回蓝线）";
+          soxlConfirmTone = "hold";
+        } else {
+          soxlConfirmText = "SOXL买点宏观：纯红禁入（近15日0绿，严禁接飞刀）";
+          soxlConfirmTone = "sell";
+        }
 
         document.getElementById(barId).innerHTML = [
           `<span class="pill pill-${curMeta.tone}">当前状态：${curMeta.label} · 强度 ${curStrPct}% · 持续 ${curStreak} 交易日</span>`,
