@@ -437,14 +437,53 @@ def cmd_notify(md_path: Path | None = None) -> None:
     print(f"[Telegram] Sent {len(chunks)} chunk(s) from {target}")
 
 
+def _ls_post(ls_addr: str, csrf: str, method: str, payload: dict) -> dict:
+    req = urllib.request.Request(
+        f"http://{ls_addr}/product.v1.ConversationService/{method}",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "Connect-Protocol-Version": "1",
+            "x-antigravity-csrf-token": csrf,
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        raw = resp.read().decode("utf-8")
+        return json.loads(raw) if raw.strip() else {}
+
+
 def cmd_cleanup(delay_sec: int = 3) -> None:
-    """Schedule self-deletion of the current Antigravity conversation after turn completion."""
+    """Delete any prior idle conversations in this automation project and self-delete current one."""
     ls_addr = os.environ.get("ANTIGRAVITY_LS_ADDRESS", "").strip()
     csrf = os.environ.get("ANTIGRAVITY_CSRF_TOKEN", "").strip()
     conv_id = os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "").strip()
+    proj_id = os.environ.get("ANTIGRAVITY_PROJECT_ID", "").strip()
     if not ls_addr or not csrf or not conv_id:
         print("[Cleanup] Missing ANTIGRAVITY_LS_ADDRESS / CSRF / CONVERSATION_ID; skipped.")
         return
+
+    # Synchronous connectivity check (fails loudly if run inside sandbox)
+    list_payload: dict = {"pageSize": 100, "includeArchived": True}
+    if proj_id:
+        list_payload["projectId"] = proj_id
+    res = _ls_post(ls_addr, csrf, "ListConversations", list_payload)
+
+    deleted_old = 0
+    for c in res.get("conversations", []):
+        cid = c.get("id", "")
+        if not cid or cid == conv_id:
+            continue
+        c_proj = c.get("metadata", {}).get("projectId", "")
+        if proj_id and c_proj != proj_id:
+            continue
+        if c.get("state", {}).get("runState") == "RUN_STATE_RUNNING":
+            continue
+        try:
+            _ls_post(ls_addr, csrf, "DeleteConversation", {"conversationId": cid})
+            deleted_old += 1
+        except Exception:
+            pass
 
     code = (
         "import json, sys, time, urllib.request; "
@@ -462,7 +501,7 @@ def cmd_cleanup(delay_sec: int = 3) -> None:
         stderr=subprocess.DEVNULL,
         start_new_session=True,
     )
-    print(f"[Cleanup] Scheduled self-delete for {conv_id} in {delay_sec}s.")
+    print(f"[Cleanup] Deleted {deleted_old} prior sentinel conv(s); scheduled self-delete for {conv_id} in {delay_sec}s.")
 
 
 def main() -> None:

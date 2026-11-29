@@ -57,6 +57,7 @@ fi
   "$PYTHON_BIN" "$ROOT/tools/build_vgt_margin_compare.py"
   "$PYTHON_BIN" "$ROOT/tools/build_chart.py"
   "$PYTHON_BIN" "$ROOT/tools/build_risk_radar.py"
+  "$PYTHON_BIN" "$ROOT/tools/build_macro_cycle.py"
   "$PYTHON_BIN" "$ROOT/tools/build_panic_bottom_radar.py"
   "$PYTHON_BIN" "$ROOT/tools/build_chip_structure.py"
   "$PYTHON_BIN" "$ROOT/tools/build_dashboard.py"

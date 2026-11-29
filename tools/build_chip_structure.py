@@ -113,6 +113,9 @@ def build_chip_payload() -> dict:
 
         work = pd.DataFrame({
             "Date": df["Date"],
+            "Open": df["Open"],
+            "High": df["High"],
+            "Low": df["Low"],
             "Close": df["Close"],
             "p1y": p1y_s.to_numpy(dtype=np.float64),
             "p6m": p6m_s.to_numpy(dtype=np.float64),
@@ -126,12 +129,26 @@ def build_chip_payload() -> dict:
         vs_avg_pct = round((last_c / avg_cost - 1.0) * 100.0, 1) if avg_cost > 0 else 0.0
         st_label, st_tone = _status_meta(last_p1y)
 
-        # Resample to monthly (ME) taking the last available bar of each month
+        # Resample to monthly (ME) and weekly (W-FRI) OHLC + period-end profit ratios
+        agg_map = {
+            "Open": "first",
+            "High": "max",
+            "Low": "min",
+            "Close": "last",
+            "p1y": "last",
+            "p6m": "last",
+        }
         mon = (
             work.set_index("Date")
             .resample("ME")
-            .last()
-            .dropna(subset=["Close", "p1y", "p6m"])
+            .agg(agg_map)
+            .dropna(subset=["Open", "High", "Low", "Close", "p1y", "p6m"])
+        )
+        wk = (
+            work.set_index("Date")
+            .resample("W-FRI")
+            .agg(agg_map)
+            .dropna(subset=["Open", "High", "Low", "Close", "p1y", "p6m"])
         )
 
         items.append({
@@ -150,9 +167,19 @@ def build_chip_payload() -> dict:
             "status_label": st_label,
             "status_tone": st_tone,
             "dates": [d.strftime("%Y-%m") for d in mon.index],
+            "open_series": [round(float(x), 2) for x in mon["Open"]],
+            "high_series": [round(float(x), 2) for x in mon["High"]],
+            "low_series": [round(float(x), 2) for x in mon["Low"]],
             "close_series": [round(float(x), 2) for x in mon["Close"]],
             "p1y_series": [round(float(x), 1) for x in mon["p1y"]],
             "p6m_series": [round(float(x), 1) for x in mon["p6m"]],
+            "w_dates": [d.strftime("%Y-%m-%d") for d in wk.index],
+            "w_open_series": [round(float(x), 2) for x in wk["Open"]],
+            "w_high_series": [round(float(x), 2) for x in wk["High"]],
+            "w_low_series": [round(float(x), 2) for x in wk["Low"]],
+            "w_close_series": [round(float(x), 2) for x in wk["Close"]],
+            "w_p1y_series": [round(float(x), 1) for x in wk["p1y"]],
+            "w_p6m_series": [round(float(x), 1) for x in wk["p6m"]],
         })
 
     return {
@@ -226,8 +253,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     tbody tr { cursor: pointer; transition: background 0.15s; }
     tbody tr:hover { background: rgba(203,60,255,0.08); }
 
-    .charts-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
-    @media (max-width: 1050px) { .charts-grid { grid-template-columns: 1fr; } }
+    .charts-grid { display: grid; grid-template-columns: 1fr; gap: 16px; }
 
     .chart-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; flex-wrap: wrap; margin-bottom: 6px; }
     .chart-title { font-size: 14px; font-weight: 700; color: var(--text); }
@@ -239,7 +265,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     }
     .stat-chip.p1y { border-color: rgba(203,60,255,0.45); color: #E5A5FF; }
     .stat-chip.p6m { border-color: rgba(0,194,255,0.45); color: #7BE2FF; }
-    .plot-box { width: 100%; height: 300px; }
+    .plot-box { width: 100%; height: 360px; }
   </style>
 </head>
 <body>
@@ -251,7 +277,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
           <span class="pill pill-neutral" id="genTag"></span>
         </h1>
         <div class="sub">
-          月线 · LOG 对数价格（月末收盘抽样）· 换手衰减成交额加权模型（≤5% 极端绝望套牢区 / ≥90% 高获利拥挤区）· 点击汇总行可跳转到对应图表
+          周K线 / 月K线 · LOG 对数价格 · 换手衰减成交额加权模型（≤5% 极端绝望套牢区 / ≥90% 高获利拥挤区）· 点击汇总行可跳转到对应图表
         </div>
       </div>
       <div class="toolbar">
@@ -262,10 +288,11 @@ HTML_TEMPLATE = """<!DOCTYPE html>
           <button class="rng-btn" data-days="3650">近10年</button>
           <button class="rng-btn" data-days="0">全部</button>
         </div>
-        <label class="toggle-lbl">
-          <input type="checkbox" id="priceToggle" checked />
-          <span>显示收盘价背景线</span>
-        </label>
+        <div class="btn-group" id="priceModeBtns" title="行情K线周期">
+          <button class="rng-btn active" data-mode="monthly">月K线</button>
+          <button class="rng-btn" data-mode="weekly">周K线</button>
+          <button class="rng-btn" data-mode="none">隐藏K线</button>
+        </div>
         <label class="toggle-lbl">
           <input type="checkbox" id="logToggle" checked />
           <span>LOG 对数价格</span>
@@ -302,7 +329,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     document.getElementById("genTag").textContent = `更新于 ${CHIP_DATA.generated_at}`;
 
     let activeDays = 1095;
-    let showPrice = true;
+    let priceMode = "monthly"; // "monthly" | "weekly" | "none"
     let useLog = true;
 
     function fmtNum(v, d = 2) {
@@ -347,32 +374,66 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       `).join("");
     }
 
-    function sliceRange(it, days) {
+    function sliceRange(it, days, isWeekly) {
+      const dates = isWeekly ? it.w_dates : it.dates;
+      const p1y = isWeekly ? it.w_p1y_series : it.p1y_series;
+      const p6m = isWeekly ? it.w_p6m_series : it.p6m_series;
+      const o = isWeekly ? it.w_open_series : it.open_series;
+      const h = isWeekly ? it.w_high_series : it.high_series;
+      const l = isWeekly ? it.w_low_series : it.low_series;
+      const c = isWeekly ? it.w_close_series : it.close_series;
+
       if (!days || days <= 0) {
-        return { d: it.dates, p1: it.p1y_series, p6: it.p6m_series, c: it.close_series };
+        return { d: dates, p1: p1y, p6: p6m, o, h, l, c };
       }
       const parseMo = (s) => new Date(s.length === 7 ? `${s}-01` : s).getTime();
-      const lastTs = parseMo(it.dates[it.dates.length - 1]);
+      const lastTs = parseMo(dates[dates.length - 1]);
       const cutoff = lastTs - days * 86400 * 1000;
       let startIdx = 0;
-      for (let i = 0; i < it.dates.length; i++) {
-        if (parseMo(it.dates[i]) >= cutoff) {
+      for (let i = 0; i < dates.length; i++) {
+        if (parseMo(dates[i]) >= cutoff) {
           startIdx = i;
           break;
         }
       }
       return {
-        d: it.dates.slice(startIdx),
-        p1: it.p1y_series.slice(startIdx),
-        p6: it.p6m_series.slice(startIdx),
-        c: it.close_series.slice(startIdx),
+        d: dates.slice(startIdx),
+        p1: p1y.slice(startIdx),
+        p6: p6m.slice(startIdx),
+        o: o.slice(startIdx),
+        h: h.slice(startIdx),
+        l: l.slice(startIdx),
+        c: c.slice(startIdx),
       };
     }
 
     function renderAllCharts() {
+      const showPrice = priceMode !== "none";
+      const isWeekly = priceMode === "weekly";
       ITEMS.forEach((it, idx) => {
-        const sl = sliceRange(it, activeDays);
-        const traces = [
+        const sl = sliceRange(it, activeDays, isWeekly);
+        const traces = [];
+        if (showPrice) {
+          traces.push({
+            type: "candlestick",
+            name: `${isWeekly ? "周K线" : "月K线"} (${useLog ? "LOG" : "线性"}, 右轴)`,
+            x: sl.d,
+            open: sl.o,
+            high: sl.h,
+            low: sl.l,
+            close: sl.c,
+            increasing: {
+              line: { color: "rgba(20,202,116,0.78)", width: 1 },
+              fillcolor: "rgba(20,202,116,0.36)",
+            },
+            decreasing: {
+              line: { color: "rgba(255,90,121,0.78)", width: 1 },
+              fillcolor: "rgba(255,90,121,0.36)",
+            },
+            yaxis: "y2",
+          });
+        }
+        traces.push(
           {
             type: "scatter",
             mode: "lines",
@@ -392,20 +453,8 @@ HTML_TEMPLATE = """<!DOCTYPE html>
             line: { color: "#00C2FF", width: 1.6 },
             yaxis: "y",
             hovertemplate: "半年获利: %{y:.1f}%<extra></extra>",
-          },
-        ];
-        if (showPrice) {
-          traces.push({
-            type: "scatter",
-            mode: "lines",
-            name: `月收盘 (${useLog ? "LOG" : "线性"}, 右轴)`,
-            x: sl.d,
-            y: sl.c,
-            line: { color: "rgba(209,219,249,0.58)", width: 1.5 },
-            yaxis: "y2",
-            hovertemplate: "月收盘: $%{y:,.2f}<extra></extra>",
-          });
-        }
+          }
+        );
         const layout = {
           paper_bgcolor: "rgba(0,0,0,0)",
           plot_bgcolor: "rgba(8,16,40,0.45)",
@@ -413,7 +462,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
           margin: { l: 42, r: showPrice ? 58 : 14, t: 10, b: 28 },
           hovermode: "x unified",
           legend: { orientation: "h", x: 0, y: 1.12, font: { size: 11 } },
-          xaxis: { gridcolor: "rgba(52,59,79,0.45)", showspikes: true },
+          xaxis: { gridcolor: "rgba(52,59,79,0.45)", showspikes: true, rangeslider: { visible: false } },
           yaxis: {
             range: [0, 102],
             ticksuffix: "%",
@@ -441,14 +490,18 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     document.getElementById("rangeBtns").addEventListener("click", e => {
       const btn = e.target.closest(".rng-btn");
       if (!btn) return;
-      document.querySelectorAll(".rng-btn").forEach(b => b.classList.remove("active"));
+      document.querySelectorAll("#rangeBtns .rng-btn").forEach(b => b.classList.remove("active"));
       btn.classList.add("active");
       activeDays = Number(btn.getAttribute("data-days"));
       renderAllCharts();
     });
 
-    document.getElementById("priceToggle").addEventListener("change", e => {
-      showPrice = Boolean(e.target.checked);
+    document.getElementById("priceModeBtns").addEventListener("click", e => {
+      const btn = e.target.closest(".rng-btn");
+      if (!btn) return;
+      document.querySelectorAll("#priceModeBtns .rng-btn").forEach(b => b.classList.remove("active"));
+      btn.classList.add("active");
+      priceMode = btn.getAttribute("data-mode") || "monthly";
       renderAllCharts();
     });
 
