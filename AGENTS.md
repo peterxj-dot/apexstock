@@ -2,9 +2,9 @@
 
 ## 1. 项目目录结构与核心约定
 
-- `data/`：本地日线 CSV 数据（`QQQ.csv`、`TQQQ.csv`、`SMH.csv`、`SOXL.csv`、`TECL.csv`、`VGT.csv`、`MSTR.csv` 2010 年起；`BTC-USD.csv` 2014-09-17 起），由 `tools/download_data.py` 基于 `tools/tickers.json` 增量维护，自动过滤含空值的不完整交易日。
+- `data/`：本地日线 CSV 数据（`QQQ.csv`、`TQQQ.csv`、`SMH.csv`、`SOXL.csv`、`TECL.csv`、`VGT.csv`、`MSTR.csv` 2010 年起；`BTC-USD.csv` 2014-09-17 起；风险波动率 `^VIX.csv`、`^VIX3M.csv`、`^VXN.csv`、`^MOVE.csv`、`HYG.csv`、`LQD.csv`；宏观 FRED `FRED_WALCL.csv`、`FRED_WTREGEN.csv`、`FRED_RRPONTSYD.csv`、`FRED_M2SL.csv`、`FRED_DFII10.csv`），由 `tools/download_data.py` 与 `tools/daily_btc_update.sh` 增量维护，自动过滤含空值的不完整交易日。
 - `indicators/`：技术指标包（`sma`、`ema`、`macd`、`bollinger_bands`、`rsi`、`fisher_transform`、`atr`、`historical_volatility`）。
-- `tools/`：数据下载、可视化生成与自动更新脚本（`build_chart.py` -> `chart.html`；`build_soxl_zones.py` -> `soxl_monthly_zones.html`；`build_tqqq_zones.py` -> `tqqq_monthly_zones.html`；`build_tecl_zones.py` -> `tecl_monthly_zones.html`；`build_vgt_margin_compare.py` -> `vgt_margin_comparison.html`；`build_btc_zones.py` -> `btc_monthly_zones.html`；`build_mstr_zones.py` -> `mstr_monthly_zones.html`；`weekly_update.sh` 美股周更；`daily_btc_update.sh` + `com.apexstock.daily_btc_update.plist` BTC & MSTR 日更）。
+- `tools/`：数据下载、可视化生成与自动更新脚本（`build_chart.py` -> `chart.html`；`build_soxl_zones.py` -> `soxl_monthly_zones.html`；`build_tqqq_zones.py` -> `tqqq_monthly_zones.html`；`build_tecl_zones.py` -> `tecl_monthly_zones.html`；`build_vgt_margin_compare.py` -> `vgt_margin_comparison.html`；`build_btc_zones.py` -> `btc_monthly_zones.html`；`build_mstr_zones.py` -> `mstr_monthly_zones.html`；`build_macro_cycle.py` -> `macro_cycle.html`；`build_chip_structure.py` -> `chip_structure.html`；`build_risk_radar.py` -> `risk_radar.html`；`build_panic_bottom_radar.py` -> `panic_bottom_radar.html`；`build_dashboard.py` -> `dashboard.html`；`news_sentinel.py` 30分钟新闻异动哨兵；`check_us23x5_data.py` 美股 23/5 日线格式巡检；`weekly_update.sh` 美股周更；`daily_btc_update.sh` + `com.apexstock.daily_btc_update.plist` 全量美股/BTC/MSTR/宏观 FRED 日更与全页面重建）。
 - `tmp/`：策略扫描、验证脚本与中间结果 CSV（`scan_soxl_strategies.py`、`scan_soxl_v2_lowdd.py`、`scan_paired_entry_exit.py`、`scan_exit_conditioned_reentry.py`、`validate_oos_and_tqqq.py`、`improve_bottom_timing.py`、`study_major_exits_and_backtest.py`、`test_cycle_v2_and_hybrid.py`、`test_bottom_filter_and_tp_exits.py`）。
 
 ### 回测防作弊规范（严格因果执行）
@@ -186,3 +186,29 @@
   - **`SOXL信号 → 100% VGT 现货`**：`$185,802.35`（`CAGR 27.91%`, `MaxDD -18.07%`, `Calmar 1.545`, `WorstYr +3.1%`）vs **`Buy & Hold VGT`**：`$90,498.81`（`CAGR 20.39%`, `MaxDD -35.07%`, `WorstYr -29.7%`）。
 - **SOXL `C2` 旗舰大周期对比**：`VGT + 40%/30%/20% TECL` 为 `$1,433,859.46` / `$872,172.16` / `$500,002.01`（`MaxDD -36.03% / -32.75% / -28.66%`）。
 - **可视化与周更推送**：[build_vgt_margin_compare.py](tools/build_vgt_margin_compare.py) -> [vgt_margin_comparison.html](vgt_margin_comparison.html)（含实时持仓/下周操作卡片与分段 Emoji Telegram 周报 `--notify-tg`，已接入 [weekly_update.sh](tools/weekly_update.sh)）。
+
+---
+
+## 8. 宏观水息 × 四态背景色带 V3（`macro_cycle.html`）与筹码结构页（`chip_structure.html`）
+
+- **四线同图（Chart 1）**：[build_macro_cycle.py](tools/build_macro_cycle.py) -> [macro_cycle.html](macro_cycle.html) 同图追踪 `QQQ` + `SMH` + `NetLiq (WALCL-TGA-RRP，默认 +60 天领先平移)` + `DFII10 (10Y实际利率，默认倒置)`；FRED 序列严格加入发布滞后（`WALCL`/`WTREGEN` `+2d`，`RRPONTSYD`/`DFII10` `+1d`）。
+- **非线性宏观四态背景色带 V3（Chart 2，纯大盘 `QQQ` + 宏观，零 `SMH` 噪音）**：
+  - `NetLiq` 与 `DFII10` 均经 `EMA15` 平滑；`TOP_SHOCK`（红）采用 `DFII10` 滞后 `42` 交易日（~60自然日）估值杀伤对齐、`NetLiq` 同步（`0d`）；`BOTTOM_EASE`（绿）保持 `0d` 即时触发，并由 `active_dual_tighten = (nl_63_s ≤ -200B) & (df_63_s ≥ +0.20%)` 屏蔽美联储水息双杀期（如 2022 上半年）假绿；周五收盘（`W-FRI`）锁定，按 5 档渐变深浅（`20%–100%`）展示各状态强度。
+  - **状态栏与悬停参考指标**：实时展示当前色带强度与连续持续交易日数、近 15 交易日绿/红天数、脱离重度红（`≥80%`）与重度绿（`≥80%`）的交易日数，以及 `SOXL 买点宏观确认` 徽章。
+- **实证回测（`2015-01-02 ~ 2026-11-25`，初始 `$10,000`，双边 `0.05%` 费率，次日 `Open` 成交，规避红带 `!= TOP_SHOCK`）**：
+  - `QQQ`：`$116,695`（`CAGR 22.94%`, `MaxDD -28.6%`）vs `Buy & Hold` `$67,370`（`17.39%`）
+  - `SMH`：`$381,424`（`CAGR 35.81%`, `MaxDD -33.6%`）vs `Buy & Hold` `$174,393`（`27.16%`）
+  - `TQQQ`：`$2,848,877`（`CAGR 60.82%`, `MaxDD -69.9%`）vs `Buy & Hold` `$240,316`（`30.64%`）
+  - `SOXL`：`$10,097,183`（`CAGR 78.87%`, `MaxDD -80.38%`；红带停泊 `BRK-B` 为 `$11,824,550` / `81.26%`）vs `Buy & Hold` `$161,025`（`26.31%`）；仅绿带持股（`9.4%` 时间）仍达 `$196,023`（`28.42%`）。
+- **与 SOXL 旗舰主策略的最佳分工**：
+  - **买点确认（高胜率防假底）**：SOXL 旗舰 2015–2026 全部 `5/5` 次真实大底买点在买入前 15 个交易日内均出现过 `8–15` 天绿带（且脱离绿 `≥80% ≤ 11` 天）；而 `2022-05-31` 半山腰假底与 `2026-11-27` 均为红带且近 30 日 `0` 天绿。
+  - **卖点仍交由 SOXL 主策略 `TP3h` 执行**：SOXL 旗舰 `4/5` 次高位止盈发生时大盘宏观仍处健康蓝带 `MID_UP`，不可等大盘变红才卖。
+- **筹码结构盈亏比页（[build_chip_structure.py](tools/build_chip_structure.py) -> [chip_structure.html](chip_structure.html)）**：单列全宽对数蜡烛图，支持 `月K线`（默认）/ `周K线` / `隐藏K线` 切换，叠加 1 年与 6 个月筹码获利比例、加权均价与筹码峰（POC）。
+- **每日自动更新**：已接入 [daily_btc_update.sh](tools/daily_btc_update.sh)（每日 `00:15 UTC` / `09:15 JST` 自动拉取 FRED 与全量 ETF 日线并重建 `macro_cycle.html`、`chip_structure.html`、`dashboard.html`）。
+
+---
+
+## 9. 自动化巡检任务
+
+- **30 分钟大公司异动哨兵**：[news_sentinel.py](tools/news_sentinel.py) + [news_sentinel_watchlist.json](tools/news_sentinel_watchlist.json)（覆盖 Nasdaq Top 20 含 `SPCX` + `MSTR`，每 30 分钟抓取新闻、过滤高影响事件推送 Telegram，并在末尾通过 `cleanup` 清理历史哨兵会话防侧边栏堆积）。
+- **美股 23/5 日线数据格式巡检**：[check_us23x5_data.py](tools/check_us23x5_data.py)（巡检美股 23/5 交易制上线后日线 OHLCV 与盘前盘后串味异常并推送 Telegram 报告）。
