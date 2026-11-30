@@ -2,7 +2,7 @@
 
 ## 1. 项目目录结构与核心约定
 
-- `data/`：本地日线 CSV 数据（`QQQ.csv`、`TQQQ.csv`、`SMH.csv`、`SOXL.csv`、`TECL.csv`、`VGT.csv`、`MSTR.csv` 2010 年起；`BTC-USD.csv` 2014-09-17 起；风险波动率 `^VIX.csv`、`^VIX3M.csv`、`^VXN.csv`、`^MOVE.csv`、`HYG.csv`、`LQD.csv`；宏观 FRED `FRED_WALCL.csv`、`FRED_WTREGEN.csv`、`FRED_RRPONTSYD.csv`、`FRED_M2SL.csv`、`FRED_DFII10.csv`、`FRED_BAA10Y.csv`、`FRED_DGS2.csv`、`FRED_DFF.csv`、`FRED_T10YIE.csv`），由 `tools/download_data.py` 与 `tools/daily_btc_update.sh` 增量维护，自动过滤含空值的不完整交易日。
+- `data/`：本地日线 CSV 数据（`QQQ.csv`、`TQQQ.csv`、`SMH.csv`、`SOXL.csv`、`TECL.csv`、`VGT.csv`、`MSTR.csv` 2010 年起；`BTC-USD.csv` 2014-09-17 起；风险波动率 `^VIX.csv`、`^VIX3M.csv`、`^VXN.csv`、`^MOVE.csv`、`HYG.csv`、`LQD.csv`；宏观 FRED `FRED_WALCL.csv`、`FRED_WTREGEN.csv`、`FRED_RRPONTSYD.csv`、`FRED_M2SL.csv`、`FRED_DFII10.csv`、`FRED_BAA10Y.csv`、`FRED_DGS2.csv`、`FRED_DFF.csv`、`FRED_T10YIE.csv`、`FRED_WLCFLPCL.csv`），由 `tools/download_data.py` 与 `tools/daily_btc_update.sh` 增量维护，自动过滤含空值的不完整交易日。
 - `indicators/`：技术指标包（`sma`、`ema`、`macd`、`bollinger_bands`、`rsi`、`fisher_transform`、`atr`、`historical_volatility`）。
 - `tools/`：数据下载、可视化生成与自动更新脚本（`build_chart.py` -> `chart.html`；`build_soxl_zones.py` -> `soxl_monthly_zones.html`；`build_tqqq_zones.py` -> `tqqq_monthly_zones.html`；`build_tecl_zones.py` -> `tecl_monthly_zones.html`；`build_vgt_margin_compare.py` -> `vgt_margin_comparison.html`；`build_btc_zones.py` -> `btc_monthly_zones.html`；`build_mstr_zones.py` -> `mstr_monthly_zones.html`；`build_macro_cycle.py` -> `macro_cycle.html`；`build_chip_structure.py` -> `chip_structure.html`；`build_risk_radar.py` -> `risk_radar.html`；`build_panic_bottom_radar.py` -> `panic_bottom_radar.html`；`build_dashboard.py` -> `dashboard.html`；`news_sentinel.py` 30分钟新闻异动哨兵；`check_us23x5_data.py` 美股 23/5 日线格式巡检；`weekly_update.sh` 美股周更；`daily_btc_update.sh` + `com.apexstock.daily_btc_update.plist` 全量美股/BTC/MSTR/宏观 FRED 日更与全页面重建）。
 - `tmp/`：策略扫描、验证脚本与中间结果 CSV（`scan_soxl_strategies.py`、`scan_soxl_v2_lowdd.py`、`scan_paired_entry_exit.py`、`scan_exit_conditioned_reentry.py`、`validate_oos_and_tqqq.py`、`improve_bottom_timing.py`、`study_major_exits_and_backtest.py`、`test_cycle_v2_and_hybrid.py`、`test_bottom_filter_and_tp_exits.py`）。
@@ -191,7 +191,7 @@
 
 ## 8. 宏观水息 × 四态背景色带 V5（`macro_cycle.html`）与筹码结构页（`chip_structure.html`）
 
-- **四线同图与顶部 5 KPI 卡（Chart 1，全面对齐 V5）**：[build_macro_cycle.py](tools/build_macro_cycle.py) -> [macro_cycle.html](macro_cycle.html) 同图追踪 `QQQ` + `SMH` + `NetLiq (WALCL-TGA-RRP，同步 0 偏移，V5 阈值 -3.0% / +3.5%)` + `DFII10 (10Y 实际利率，默认倒置并 +60 自然日 / ≈42 交易日领先平移，对齐 V5 估值传导滞后)`；顶部 5 张 KPI 卡同步展示 `QQQ`、`SMH`、`NetLiq`（`63日%` 与 `$B`）、`DFII10`（`≥+0.30%` 警报）与 **`DGS2 - DFF · 2Y加息预期`**（含 `HawkTop 警报`）；FRED 序列严格加入发布滞后（`WALCL`/`WTREGEN` `+2d`，`RRPONTSYD`/`DFII10`/`BAA10Y`/`DGS2`/`DFF`/`T10YIE` `+1d`）。
+- **四线同图与顶部 5 KPI 卡（Chart 1，全面对齐 V5）**：[build_macro_cycle.py](tools/build_macro_cycle.py) -> [macro_cycle.html](macro_cycle.html) 同图追踪 `QQQ` + `SMH` + `NetLiq (WALCL-TGA-RRP，同步 0 偏移，V5 阈值 -3.0% / +3.5%)` + `DFII10 (10Y 实际利率，默认倒置并 +60 自然日 / ≈42 交易日领先平移，对齐 V5 估值传导滞后)`；顶部 5 张 KPI 卡同步展示 `QQQ`、`SMH`、`NetLiq`（`63日%` 与 `$B`）、`DFII10`（`≥+0.30%` 警报）与 **`DGS2 - DFF · 2Y加息预期`**（含 `HawkTop 警报`）；FRED 序列严格加入发布滞后（`WALCL`/`WTREGEN` `+2d`，`RRPONTSYD`/`DFII10`/`BAA10Y`/`DGS2`/`DFF`/`T10YIE`/`WLCFLPCL` `+1d`）。
 - **V5 定稿版（当前默认，Chart 2：水 `NetLiq%` + 息 `DFII10` + 信 `BAA10Y` + 2Y加息预期 `HawkTop` 四维框架）**：
   - **四维规则架构（四态互斥 + 周五 `W-FRI` 收盘锁定 + 5 档强度渐变）**：
     - `NetLiq%`（`0d` 同步，`EMA15`）：相对 63 日百分比变化（`-3.0% / +3.5%` / 双杀禁绿 `-3.0%`），彻底消除随央行扩表老化。
@@ -202,6 +202,10 @@
     - 触发公式（零股价输入，`EMA15` + 周五 `W-FRI` 锁定）：`dgs2_63 ≥ +0.35%` **且** `DGS2 - DFF ≥ +0.45%` **且** `T10YIE ≥ 2.30%`。
     - 图表展示（Chart 2 专属叠加，由工具栏 `V5 前置加息灯` 开关控制）：V5 图顶橙色灯条、状态栏第 6 枚胶囊与盘面未红先亮起点标记（`🚨` 虚线 + 橙色 `▼`，`2015–2026` 精确亮在 `2021-12-10` 与 `2026-06-12`，`2015–2020` 牛市零误报）。
     - 独立验证参考（`2003–2026` 24 年）：在 V5 未红时出手 `6` 胜 `3` 负（唯一明显踏空为 `2005-10` `+9.9%`）；若于次日开盘先卖 `100% / 50%`，`QQQ 20Y` 达 `$406,495 / $393,349`，`SOXL 12Y` 达 `$14.81M / $12.38M`；现阶段严格保持为独立预警叠加层，不修改 V5 四态底色规则。
+  - **独立纯美联储央行放水灯（`WaterLight`，不并入 V5 规则）**：
+    - 触发公式（零股价输入，H.4.1 `+1d/+2d` 滞后）：`(贴现窗口 WLCFLPCL 5日增量 ≥ +$20B 或 美联储总资产 WALCL 20日增速 ≥ +4.5%)` **且** `DFII10 21日 < 0`（自动过滤 `2008-10` 雷曼信用黑洞）。
+    - 图表展示（Chart 2 专属叠加，由工具栏 `V5 央行放水灯` 开关控制）：底部青绿色灯条 + `💧` 虚线与正三角 `▲`（`>42` 交易日防抖，近标签自动错行防重叠）+ 状态栏第 7 枚胶囊。
+    - 实证统计（`2009–2026` 18 年）：共触发 `6` 次，**后续 63 日胜率 `100%` (`6/6`)**；`2015–2026` 精确亮在 `2019-10-10`、`2020-03-27`、`2023-03-16` 三大起点，随后 63 日 `QQQ +16.0% ~ +29.9%`（期间最大回撤 `0.0% ~ -1.6%`）、`SOXL +58.3% ~ +84.2%`。
   - **状态栏与悬停参考指标**：实时展示当前色带强度与连续持续交易日数、近 15 交易日绿/红天数、脱离重度红（`≥80%`）与重度绿（`≥80%`）的交易日数，以及 `SOXL 买点宏观确认` 徽章。
   - **20 年对照实证（`2007–2026`，规避红带，次日 `Open` 成交）**：全 20 年顶部 `AUC 0.599 → 0.618`、F1 `35.5% → 39.2%`（`07–14` 盲测 F1 `25.4% → 33.9%`、`MaxDD -24.41%` / `Calmar 0.67`）；`QQQ 07–26` 全 20 年 `$379,837`（`CAGR 20.06%`, `MaxDD -27.56%`, `Calmar 0.73` vs V4 `$353,125` / `-28.57%` vs V3 `$257,785` / `-48.34%`）；牛市误报率保持 `6.5%` 零增加、`8/8` 历史大底全中、`±25%` 高原（`20Y F1 38.2%–39.2%`）极稳；精准把 `2022` 熊市深红墙提前到 `2022-01-07` 开年第一周，并提前 `2026-08-28` 预警。
   - **V5 12 年实证回测（`2015-01-02 ~ 2026-11-27`，初始 `$10,000`，双边 `0.05%` 费率，次日 `Open` 成交，规避红带 `!= TOP_SHOCK`）**：
@@ -217,7 +221,7 @@
   - **底层 2×2 筹码×宏观规律**：`QQQ` 筹码够便宜 (`p1y ≤ 10%`) + 宏观顺风/解除双杀 = 十年级大底（`09-03`、`11-08`、`16-02`、`18-12`、`20-03`、`22-10`）；够便宜 + 宏观大逆风（水息双杀/信用急冻）= 半山腰还要跌（20 年拦掉 `20` 周致命假绿）；不算便宜 (`p1y > 10%`) + 宏观顺风 = 阶段小底（`24-08`、`25-04`）；不算便宜 + 宏观大逆风 = 高位杀跌红墙。
   - **卖点仍交由 SOXL 主策略 `TP3h` 执行**：SOXL 旗舰 `4/5` 次高位止盈发生时大盘宏观仍处健康蓝带 `MID_UP`，不可等大盘变红才卖。
 - **筹码结构盈亏比页（[build_chip_structure.py](tools/build_chip_structure.py) -> [chip_structure.html](chip_structure.html)）**：单列全宽对数蜡烛图，支持 `月K线`（默认）/ `周K线` / `隐藏K线` 切换，叠加 1 年与 6 个月筹码获利比例、加权均价与筹码峰（POC）。
-- **每日自动更新**：已接入 [daily_btc_update.sh](tools/daily_btc_update.sh)（每日 `00:15 UTC` / `09:15 JST` 自动拉取 FRED 含 `BAA10Y`/`DGS2`/`DFF`/`T10YIE` 与全量 ETF 日线并重建对齐 V5 的 `macro_cycle.html`、`chip_structure.html`、`dashboard.html`）。
+- **每日自动更新**：已接入 [daily_btc_update.sh](tools/daily_btc_update.sh)（每日 `00:15 UTC` / `09:15 JST` 自动拉取 FRED 含 `BAA10Y`/`DGS2`/`DFF`/`T10YIE`/`WLCFLPCL` 与全量 ETF 日线并重建对齐 V5 的 `macro_cycle.html`、`chip_structure.html`、`dashboard.html`）。
 
 ---
 

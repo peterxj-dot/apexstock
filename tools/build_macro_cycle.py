@@ -54,6 +54,7 @@ def build_payload() -> dict:
     dgs2 = _load_fred("DGS2", pub_lag_days=1)
     dff = _load_fred("DFF", pub_lag_days=1)
     t10yie = _load_fred("T10YIE", pub_lag_days=1)
+    wlcflpcl = _load_fred("WLCFLPCL", pub_lag_days=1)
 
     walcl_b = walcl / 1000.0 if walcl.median() > 100_000 else walcl
     tga_b = tga / 1000.0 if tga.median() > 10_000 else tga
@@ -72,6 +73,8 @@ def build_payload() -> dict:
     dgs2_full = dgs2.reindex(all_dates.union(dgs2.index)).ffill().reindex(all_dates)
     dff_full = dff.reindex(all_dates.union(dff.index)).ffill().reindex(all_dates)
     t10_full = t10yie.reindex(all_dates.union(t10yie.index)).ffill().reindex(all_dates)
+    dw_full = (wlcflpcl / 1000.0).reindex(all_dates.union(wlcflpcl.index)).ffill().reindex(all_dates)
+    walcl_full = walcl_b.reindex(all_dates.union(walcl_b.index)).ffill().reindex(all_dates)
 
     # V3: Pure broad-market QQQ + Macro (zero SMH noise) + DFII10 +42d lag + weekly Friday lock
     nl_s = nl_full.ewm(span=15, adjust=False).mean()
@@ -274,6 +277,12 @@ def build_payload() -> dict:
     prewarn_raw = (dgs2_63 >= 0.35) & (rate_exp >= 0.45) & (t10_s >= 2.30)
     prewarn_full = prewarn_raw.astype(float).reindex(wk_idx).reindex(all_dates).ffill().fillna(0.0).astype(bool)
 
+    # Pure-Fed liquidity injection light (zero price input): Discount Window spike or WALCL QE surge + falling real yield
+    dw_5d_b = dw_full - dw_full.shift(5)
+    walcl_20d_pct = (walcl_full / walcl_full.shift(20) - 1.0) * 100.0
+    df_21d = df_full - df_full.shift(21)
+    water_full = (((dw_5d_b >= 20.0) | (walcl_20d_pct >= 4.5)) & (df_21d < 0.0)).fillna(False).astype(bool)
+
     qqq = qqq_full.reindex(dates)
     smh = smh_full.reindex(dates)
     soxl = soxl_full.reindex(dates)
@@ -287,6 +296,10 @@ def build_payload() -> dict:
     dff_d = dff_full.reindex(dates)
     t10_d = t10_full.reindex(dates)
     prewarn_v5 = prewarn_full.reindex(dates)
+    dw_d = dw_full.reindex(dates)
+    dw_5d_d = dw_5d_b.reindex(dates)
+    walcl_20d_d = walcl_20d_pct.reindex(dates)
+    water_v5 = water_full.reindex(dates)
     state = state_full.reindex(dates)
     strength = strength_full.reindex(dates)
     state_streak = m_v3["streak"].reindex(dates)
@@ -379,6 +392,10 @@ def build_payload() -> dict:
             "rate_exp": round(rate_exp_last, 2),
             "t10yie": round(float(t10_d.iloc[-1]), 2),
             "prewarn_v5": bool(prewarn_v5.iloc[-1]),
+            "dw_b": round(float(dw_d.iloc[-1]), 2),
+            "dw_5d_b": round(float(dw_5d_d.iloc[-1]), 2),
+            "walcl_20d_pct": round(float(walcl_20d_d.iloc[-1]), 2),
+            "water_v5": bool(water_v5.iloc[-1]),
             "rate_shock": bool(rate_shock),
             "hawk_reprice": hawk_reprice_now,
             "lead_status": lead_status,
@@ -438,6 +455,9 @@ def build_payload() -> dict:
         "days_since_green80_v5": [None if x is None or pd.isna(x) else int(x) for x in days_since_green80_v5],
         "t10yie": [round(float(x), 2) if pd.notna(x) else None for x in t10_d],
         "prewarn_v5": [1 if bool(x) else 0 for x in prewarn_v5],
+        "water_v5": [1 if bool(x) else 0 for x in water_v5],
+        "dw_5d_b": [round(float(x), 1) if pd.notna(x) else 0.0 for x in dw_5d_d],
+        "walcl_20d_pct": [round(float(x), 1) if pd.notna(x) else 0.0 for x in walcl_20d_d],
     }
 
 
@@ -497,6 +517,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     .pill-hold { background: rgba(253,181,42,0.16); color: var(--amber); border: 1px solid rgba(253,181,42,0.35); }
     .pill-sell { background: rgba(255,90,121,0.16); color: var(--red); border: 1px solid rgba(255,90,121,0.35); }
     .pill-warn { background: rgba(255,138,0,0.18); color: #FF9F2E; border: 1px solid rgba(255,138,0,0.45); }
+    .pill-water { background: rgba(0,229,163,0.16); color: #00E5A3; border: 1px solid rgba(0,229,163,0.45); }
     .pill-neutral { background: rgba(126,137,172,0.14); color: var(--text-sec); border: 1px solid rgba(126,137,172,0.3); }
 
     .kpi-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; }
@@ -572,6 +593,10 @@ HTML_TEMPLATE = """<!DOCTYPE html>
           <input type="checkbox" id="prewarnToggle" checked />
           <span>V5 前置加息灯</span>
         </label>
+        <label class="toggle-lbl" title="在V5图上叠加纯美联储放水灯（贴现窗口周增≥+$20B 或 WALCL 20日≥+4.5%，且 DFII10 21日<0）">
+          <input type="checkbox" id="waterToggle" checked />
+          <span>V5 央行放水灯</span>
+        </label>
       </div>
     </div>
 
@@ -600,6 +625,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
           <span style="display:inline-flex;align-items:center;gap:5px;"><i style="display:inline-block;width:28px;height:10px;border-radius:3px;background:linear-gradient(90deg,rgba(253,181,42,0.10),rgba(253,181,42,0.38));"></i>黄 回调深度</span>
           <span style="display:inline-flex;align-items:center;gap:5px;"><i style="display:inline-block;width:28px;height:10px;border-radius:3px;background:linear-gradient(90deg,rgba(255,90,121,0.12),rgba(255,90,121,0.52));"></i>红 冲击杀伤烈度</span>
           <span style="display:inline-flex;align-items:center;gap:5px;"><i style="display:inline-block;width:24px;height:6px;border-radius:3px;background:#FF8A00;"></i>顶条/▼ 前置加息警报灯 (T10YIE≥2.30%×2Y)</span>
+          <span style="display:inline-flex;align-items:center;gap:5px;"><i style="display:inline-block;width:24px;height:6px;border-radius:3px;background:#00E5A3;"></i>底条/▲ 央行放水灯 (贴现窗口/WALCL暴增)</span>
           <span style="color:var(--text-sec);">| 较V4新增：2Y美债63日≥+0.45%且DGS2-DFF≥+0.30%抓顶（底部规则不变）</span>
         </div>
       </div>
@@ -709,6 +735,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     let showSoxl = true;
     let showTqqq = true;
     let showPrewarn = true;
+    let showWater = true;
 
     function getStartIdx(days) {
       if (!days || days <= 0) return 0;
@@ -940,6 +967,15 @@ HTML_TEMPLATE = """<!DOCTYPE html>
               : `<span class="pill pill-neutral">💡 前置加息灯：熄灭（T10YIE ${S.t10yie.toFixed(2)}%）</span>`
           );
         }
+        if (curSnap.water !== undefined) {
+          const w20Str = `${S.walcl_20d_pct >= 0 ? "+" : ""}${S.walcl_20d_pct.toFixed(1)}%`;
+          const dw5Str = `${S.dw_5d_b >= 0 ? "+" : ""}${S.dw_5d_b.toFixed(1)}B`;
+          statusPills.push(
+            curSnap.water
+              ? `<span class="pill pill-water">💧 央行放水灯：亮灯（贴现窗口周变 ${dw5Str} · WALCL 20日 ${w20Str}）</span>`
+              : `<span class="pill pill-neutral">💧 央行放水灯：熄灭（贴现窗口 $${S.dw_b.toFixed(1)}B · WALCL 20日 ${w20Str}）</span>`
+          );
+        }
         document.getElementById(barId).innerHTML = statusPills.join("");
 
         const stSlice = seq.states.slice(i0);
@@ -950,7 +986,10 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         const dsRed80Slice = (seq.dsRed80 || []).slice(i0);
         const dsGreen80Slice = (seq.dsGreen80 || []).slice(i0);
         const pwSlice = seq.prewarn ? seq.prewarn.slice(i0) : [];
+        const wtSlice = seq.water ? seq.water.slice(i0) : [];
         const t10Slice = (DATA.t10yie || []).slice(i0);
+        const dw5Slice = (DATA.dw_5d_b || []).slice(i0);
+        const w20Slice = (DATA.walcl_20d_pct || []).slice(i0);
 
         const regShapes = [];
         const regAnnotations = [];
@@ -1047,6 +1086,78 @@ HTML_TEMPLATE = """<!DOCTYPE html>
           }
         }
 
+        const wtOnsetX = [];
+        const wtOnsetY = [];
+        const wtOnsetText = [];
+        if (showWater && wtSlice.length) {
+          let wtSegStart = 0;
+          let wtActive = false;
+          for (let k = 0; k <= wtSlice.length; k++) {
+            const on = k < wtSlice.length && wtSlice[k] === 1;
+            if (on !== wtActive) {
+              if (wtActive) {
+                regShapes.push({
+                  type: "rect",
+                  xref: "x",
+                  yref: "paper",
+                  x0: d[wtSegStart],
+                  x1: d[Math.min(k, d.length - 1)],
+                  y0: 0.0,
+                  y1: 0.04,
+                  fillcolor: "rgba(0,229,163,0.92)",
+                  line: { width: 0 },
+                  layer: "above",
+                });
+              }
+              wtActive = on;
+              wtSegStart = k;
+            }
+          }
+          let lastWtActiveIdx = -999;
+          let prevWtAnnotIdx = -999;
+          let wtAnnotLevel = 0;
+          for (let k = 0; k < wtSlice.length; k++) {
+            if (wtSlice[k] === 1) {
+              if (k - lastWtActiveIdx > 42) {
+                wtAnnotLevel = (k - prevWtAnnotIdx < 200) ? (1 - wtAnnotLevel) : 0;
+                prevWtAnnotIdx = k;
+                regShapes.push({
+                  type: "line",
+                  xref: "x",
+                  yref: "paper",
+                  x0: d[k],
+                  x1: d[k],
+                  y0: 0.04,
+                  y1: 1.0,
+                  line: { color: "rgba(0,229,163,0.82)", width: 1.5, dash: "dot" },
+                });
+                regAnnotations.push({
+                  x: d[k],
+                  y: wtAnnotLevel === 0 ? 0.045 : 0.11,
+                  xref: "x",
+                  yref: "paper",
+                  text: `💧 ${d[k].slice(2)}`,
+                  showarrow: false,
+                  yanchor: "bottom",
+                  xanchor: "left",
+                  xshift: 4,
+                  font: { size: 10, color: "#00E5A3" },
+                  bgcolor: "rgba(8,16,40,0.82)",
+                  bordercolor: "rgba(0,229,163,0.55)",
+                  borderwidth: 1,
+                  borderpad: 2,
+                });
+                const dwVal = dw5Slice[k] !== undefined ? dw5Slice[k] : 0;
+                const w20Val = w20Slice[k] !== undefined ? w20Slice[k] : 0;
+                wtOnsetX.push(d[k]);
+                wtOnsetY.push(qY[k]);
+                wtOnsetText.push(`💧 央行放水灯亮（${d[k]}）| 贴现窗口周变 ${dwVal >= 0 ? "+" : ""}${dwVal.toFixed(1)}B · WALCL 20日 ${w20Val >= 0 ? "+" : ""}${w20Val.toFixed(1)}%`);
+              }
+              lastWtActiveIdx = k;
+            }
+          }
+        }
+
         const fmtDaysSince = v => (v === 0 ? "当日" : (v === null || v === undefined ? "无" : `${v}天`));
         const stTexts = stSlice.map((s, idx2) => {
           const lbl = STATE_META[s] ? STATE_META[s].label : s;
@@ -1057,7 +1168,8 @@ HTML_TEMPLATE = """<!DOCTYPE html>
           const dr = fmtDaysSince(dsRed80Slice[idx2]);
           const dg = fmtDaysSince(dsGreen80Slice[idx2]);
           const pwTxt = pwSlice[idx2] === 1 ? " | 🚨前置加息灯:亮" : "";
-          return `${lbl} · ${Math.round(sv * 100)}% (持续${sd}天) | 近15日绿${g15}/红${r15} | 离红≥80%:${dr} · 离绿≥80%:${dg}${pwTxt}`;
+          const wtTxt = wtSlice[idx2] === 1 ? " | 💧央行放水灯:亮" : "";
+          return `${lbl} · ${Math.round(sv * 100)}% (持续${sd}天) | 近15日绿${g15}/红${r15} | 离红≥80%:${dr} · 离绿≥80%:${dg}${pwTxt}${wtTxt}`;
         });
         const regTraces = [
           {
@@ -1100,6 +1212,18 @@ HTML_TEMPLATE = """<!DOCTYPE html>
             y: pwOnsetY,
             text: pwOnsetText,
             marker: { symbol: "triangle-down", size: 12, color: "#FF8A00", line: { color: "#FFFFFF", width: 1.2 } },
+            hovertemplate: "%{text}<extra></extra>",
+          });
+        }
+        if (wtOnsetX.length > 0) {
+          regTraces.push({
+            type: "scatter",
+            mode: "markers",
+            name: "央行放水灯 (美联储急救/扩表)",
+            x: wtOnsetX,
+            y: wtOnsetY,
+            text: wtOnsetText,
+            marker: { symbol: "triangle-up", size: 12, color: "#00E5A3", line: { color: "#FFFFFF", width: 1.2 } },
             hovertemplate: "%{text}<extra></extra>",
           });
         }
@@ -1161,12 +1285,14 @@ HTML_TEMPLATE = """<!DOCTYPE html>
           g15: S.cur_green_15d_v5, r15: S.cur_red_15d_v5,
           dsRed80: S.cur_days_since_red80_v5, dsGreen80: S.cur_days_since_green80_v5,
           prewarn: S.prewarn_v5,
+          water: S.water_v5,
         },
         {
           states: DATA.states_v5, strength: DATA.state_strength_v5, streak: DATA.state_streak_v5,
           g15: DATA.green_15d_v5, r15: DATA.red_15d_v5,
           dsRed80: DATA.days_since_red80_v5, dsGreen80: DATA.days_since_green80_v5,
           prewarn: DATA.prewarn_v5,
+          water: DATA.water_v5,
         }
       );
     }
@@ -1216,6 +1342,11 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 
     document.getElementById("prewarnToggle").addEventListener("change", e => {
       showPrewarn = Boolean(e.target.checked);
+      renderChart();
+    });
+
+    document.getElementById("waterToggle").addEventListener("change", e => {
+      showWater = Boolean(e.target.checked);
       renderChart();
     });
 
