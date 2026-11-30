@@ -53,6 +53,8 @@ def build_payload() -> dict:
     rrp = _load_fred("RRPONTSYD", pub_lag_days=1)
     dfii10 = _load_fred("DFII10", pub_lag_days=1)
     baa10y = _load_fred("BAA10Y", pub_lag_days=1)
+    dgs2 = _load_fred("DGS2", pub_lag_days=1)
+    dff = _load_fred("DFF", pub_lag_days=1)
 
     walcl_b = walcl / 1000.0 if walcl.median() > 100_000 else walcl
     tga_b = tga / 1000.0 if tga.median() > 10_000 else tga
@@ -68,6 +70,8 @@ def build_payload() -> dict:
     nl_full = net_liq_raw.reindex(all_dates).ffill()
     df_full = dfii10.reindex(all_dates.union(dfii10.index)).ffill().reindex(all_dates)
     baa_full = baa10y.reindex(all_dates.union(baa10y.index)).ffill().reindex(all_dates)
+    dgs2_full = dgs2.reindex(all_dates.union(dgs2.index)).ffill().reindex(all_dates)
+    dff_full = dff.reindex(all_dates.union(dff.index)).ffill().reindex(all_dates)
 
     # V3: Pure broad-market QQQ + Macro (zero SMH noise) + DFII10 +42d lag + weekly Friday lock
     nl_s = nl_full.ewm(span=15, adjust=False).mean()
@@ -231,6 +235,40 @@ def build_payload() -> dict:
     strength_v4_full = strength_v4_q.reindex(wk_idx).reindex(all_dates).ffill().fillna(0.4)
     m_v4 = _compute_regime_metrics(state_v4_full, strength_v4_full)
 
+    # V5 (V4 + HawkTop): add 2Y Treasury hawkish rate-hike repricing to top detection (bottom unchanged)
+    dgs2_s = dgs2_full.ewm(span=15, adjust=False).mean()
+    dff_s = dff_full.ewm(span=15, adjust=False).mean()
+    rate_exp = dgs2_s - dff_s
+    dgs2_63 = dgs2_s - dgs2_s.shift(63)
+    hawk_reprice = (dgs2_63 >= 0.45) & (rate_exp >= 0.30)
+    hawk_top_sig = (hawk_reprice & (qqq_full < qqq_sma50_full)) | (
+        hawk_reprice.shift(21).eq(True) & (nl_pct63 < 0.0)
+    )
+    is_top_v5 = is_top_v4 | hawk_top_sig
+    is_bot_v5 = is_bot_v4
+
+    state_v5_raw = pd.Series("MID_DOWN", index=all_dates)
+    state_v5_raw[qqq_full > qqq_sma50_full] = "MID_UP"
+    state_v5_raw[is_top_v5] = "TOP_SHOCK"
+    state_v5_raw[is_bot_v5] = "BOTTOM_EASE"
+    state_v5_full = state_v5_raw.reindex(wk_idx).reindex(all_dates).ffill().fillna("MID_UP")
+
+    top_hawk_v5 = ((dgs2_63 - 0.35) / 0.65).clip(0.0, 1.0).fillna(0.0) * (rate_exp >= 0.30).astype(float)
+    str_top_v5 = (
+        0.20 + 0.35 * top_df + 0.30 * top_nl_v4 + 0.30 * top_baa_v4 + 0.35 * top_hawk_v5 + top_tr + top_melt_v4
+    ).clip(0.20, 1.0)
+    strength_v5_raw = pd.Series(0.4, index=all_dates, dtype=float)
+    strength_v5_raw[state_v5_raw == "MID_DOWN"] = str_dn[state_v5_raw == "MID_DOWN"]
+    strength_v5_raw[state_v5_raw == "MID_UP"] = str_up[state_v5_raw == "MID_UP"]
+    strength_v5_raw[state_v5_raw == "TOP_SHOCK"] = str_top_v5[state_v5_raw == "TOP_SHOCK"]
+    strength_v5_raw[state_v5_raw == "BOTTOM_EASE"] = str_bot_v4[state_v5_raw == "BOTTOM_EASE"]
+    strength_v5_q = pd.Series(
+        np.clip(np.round(strength_v5_raw.to_numpy(dtype=float) * 5.0) / 5.0, 0.2, 1.0),
+        index=all_dates,
+    )
+    strength_v5_full = strength_v5_q.reindex(wk_idx).reindex(all_dates).ffill().fillna(0.4)
+    m_v5 = _compute_regime_metrics(state_v5_full, strength_v5_full)
+
     qqq = qqq_full.reindex(dates)
     smh = smh_full.reindex(dates)
     soxl = soxl_full.reindex(dates)
@@ -240,6 +278,8 @@ def build_payload() -> dict:
     net_liq = nl_full.reindex(dates)
     dfii = df_full.reindex(dates)
     baa_d = baa_full.reindex(dates)
+    dgs2_d = dgs2_full.reindex(dates)
+    dff_d = dff_full.reindex(dates)
     state = state_full.reindex(dates)
     strength = strength_full.reindex(dates)
     state_streak = m_v3["streak"].reindex(dates)
@@ -255,6 +295,14 @@ def build_payload() -> dict:
     red_15d_v4 = m_v4["red_15d"].reindex(dates)
     days_since_red80_v4 = m_v4["days_since_red80"].reindex(dates)
     days_since_green80_v4 = m_v4["days_since_green80"].reindex(dates)
+
+    state_v5 = state_v5_full.reindex(dates)
+    strength_v5 = strength_v5_full.reindex(dates)
+    state_streak_v5 = m_v5["streak"].reindex(dates)
+    green_15d_v5 = m_v5["green_15d"].reindex(dates)
+    red_15d_v5 = m_v5["red_15d"].reindex(dates)
+    days_since_red80_v5 = m_v5["days_since_red80"].reindex(dates)
+    days_since_green80_v5 = m_v5["days_since_green80"].reindex(dates)
 
     # +60 calendar day shifted Net Liquidity projection series (for visual lead alignment)
     lead_dates = [d + pd.Timedelta(days=60) for d in dates]
@@ -286,12 +334,19 @@ def build_payload() -> dict:
     rate_shock = (df_last > df_sma126) and (df_chg63 >= 0.35)
     baa_last = float(baa_d.iloc[-1])
     baa_chg63 = float(baa_last - baa_d.iloc[-64]) if len(baa_d) > 64 else 0.0
+    dgs2_last = float(dgs2_d.iloc[-1])
+    dgs2_chg63 = float(dgs2_last - dgs2_d.iloc[-64]) if len(dgs2_d) > 64 else 0.0
+    dff_last = float(dff_d.iloc[-1])
+    rate_exp_last = dgs2_last - dff_last
     cur_state = str(state.iloc[-1])
     cur_ds_red80 = days_since_red80.iloc[-1]
     cur_ds_green80 = days_since_green80.iloc[-1]
     cur_state_v4 = str(state_v4.iloc[-1])
     cur_ds_red80_v4 = days_since_red80_v4.iloc[-1]
     cur_ds_green80_v4 = days_since_green80_v4.iloc[-1]
+    cur_state_v5 = str(state_v5.iloc[-1])
+    cur_ds_red80_v5 = days_since_red80_v5.iloc[-1]
+    cur_ds_green80_v5 = days_since_green80_v5.iloc[-1]
 
     return {
         "generated_at": pd.Timestamp.now(tz="Asia/Tokyo").strftime("%Y-%m-%d %H:%M %Z"),
@@ -308,6 +363,10 @@ def build_payload() -> dict:
             "dfii10_chg63": round(df_chg63, 2),
             "baa10y": round(baa_last, 2),
             "baa10y_chg63": round(baa_chg63, 2),
+            "dgs2": round(dgs2_last, 2),
+            "dgs2_chg63": round(dgs2_chg63, 2),
+            "dff": round(dff_last, 2),
+            "rate_exp": round(rate_exp_last, 2),
             "rate_shock": bool(rate_shock),
             "lead_status": lead_status,
             "lead_tone": lead_tone,
@@ -325,6 +384,13 @@ def build_payload() -> dict:
             "cur_red_15d_v4": int(red_15d_v4.iloc[-1]),
             "cur_days_since_red80_v4": None if cur_ds_red80_v4 is None or pd.isna(cur_ds_red80_v4) else int(cur_ds_red80_v4),
             "cur_days_since_green80_v4": None if cur_ds_green80_v4 is None or pd.isna(cur_ds_green80_v4) else int(cur_ds_green80_v4),
+            "cur_state_v5": cur_state_v5,
+            "cur_strength_v5": round(float(strength_v5.iloc[-1]), 2),
+            "cur_streak_days_v5": int(state_streak_v5.iloc[-1]),
+            "cur_green_15d_v5": int(green_15d_v5.iloc[-1]),
+            "cur_red_15d_v5": int(red_15d_v5.iloc[-1]),
+            "cur_days_since_red80_v5": None if cur_ds_red80_v5 is None or pd.isna(cur_ds_red80_v5) else int(cur_ds_red80_v5),
+            "cur_days_since_green80_v5": None if cur_ds_green80_v5 is None or pd.isna(cur_ds_green80_v5) else int(cur_ds_green80_v5),
         },
         "dates": [d.strftime("%Y-%m-%d") for d in dates],
         "lead_dates": lead_dates_str,
@@ -350,6 +416,13 @@ def build_payload() -> dict:
         "red_15d_v4": [int(x) for x in red_15d_v4],
         "days_since_red80_v4": [None if x is None or pd.isna(x) else int(x) for x in days_since_red80_v4],
         "days_since_green80_v4": [None if x is None or pd.isna(x) else int(x) for x in days_since_green80_v4],
+        "states_v5": [str(x) for x in state_v5],
+        "state_strength_v5": [round(float(x), 2) for x in strength_v5],
+        "state_streak_v5": [int(x) for x in state_streak_v5],
+        "green_15d_v5": [int(x) for x in green_15d_v5],
+        "red_15d_v5": [int(x) for x in red_15d_v5],
+        "days_since_red80_v5": [None if x is None or pd.isna(x) else int(x) for x in days_since_red80_v5],
+        "days_since_green80_v5": [None if x is None or pd.isna(x) else int(x) for x in days_since_green80_v5],
     }
 
 
@@ -410,8 +483,8 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     .pill-sell { background: rgba(255,90,121,0.16); color: var(--red); border: 1px solid rgba(255,90,121,0.35); }
     .pill-neutral { background: rgba(126,137,172,0.14); color: var(--text-sec); border: 1px solid rgba(126,137,172,0.3); }
 
-    .kpi-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
-    @media (max-width: 1000px) { .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    .kpi-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; }
+    @media (max-width: 1120px) { .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
     @media (max-width: 560px) { .kpi-grid { grid-template-columns: 1fr; } }
 
     .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 15px 16px; }
@@ -526,8 +599,27 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       </div>
       <div id="regimeStatusBarV4" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px;"></div>
       <div id="regimeChartV4" style="width:100%;height:440px;"></div>
+    </div>
+
+    <div class="card">
+      <div style="margin-bottom:8px;">
+        <div style="font-size:15px;font-weight:700;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;">
+          <span>非线性宏观四态背景色带 V5（V4 + 2Y加息预期抓顶 HawkTop）× QQQ / SMH / SOXL / TQQQ 走势对照</span>
+          <span id="hawkTag" style="font-size:12px;font-weight:600;color:var(--text-sec);"></span>
+        </div>
+        <div style="font-size:12px;color:var(--muted);display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:4px;">
+          <span>色带深浅 = 当周强度（浅→深）：</span>
+          <span style="display:inline-flex;align-items:center;gap:5px;"><i style="display:inline-block;width:28px;height:10px;border-radius:3px;background:linear-gradient(90deg,rgba(20,202,116,0.12),rgba(20,202,116,0.52));"></i>绿 底部/宽松强度</span>
+          <span style="display:inline-flex;align-items:center;gap:5px;"><i style="display:inline-block;width:28px;height:10px;border-radius:3px;background:linear-gradient(90deg,rgba(0,194,255,0.08),rgba(0,194,255,0.38));"></i>蓝 加速/乖离热度</span>
+          <span style="display:inline-flex;align-items:center;gap:5px;"><i style="display:inline-block;width:28px;height:10px;border-radius:3px;background:linear-gradient(90deg,rgba(253,181,42,0.10),rgba(253,181,42,0.38));"></i>黄 回调深度</span>
+          <span style="display:inline-flex;align-items:center;gap:5px;"><i style="display:inline-block;width:28px;height:10px;border-radius:3px;background:linear-gradient(90deg,rgba(255,90,121,0.12),rgba(255,90,121,0.52));"></i>红 冲击杀伤烈度</span>
+          <span style="color:var(--text-sec);">| 较V4新增：2Y美债63日≥+0.45%且DGS2-DFF≥+0.30%抓顶（底部规则不变）</span>
+        </div>
+      </div>
+      <div id="regimeStatusBarV5" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px;"></div>
+      <div id="regimeChartV5" style="width:100%;height:440px;"></div>
       <div class="rule-box">
-        <div class="rule-title">📌 实盘执行铁律（V4 宏观买点确认：最好绿线、至少蓝线、纯红绝不进）</div>
+        <div class="rule-title">📌 实盘执行铁律（V4 / V5 宏观买点确认：最好绿线、至少蓝线、纯红绝不进）</div>
         <div class="rule-grid">
           <div class="rule-item">
             <b style="color:#14CA74">🟢 最好绿线（或近15日刚出过绿）</b>
@@ -554,6 +646,10 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     lp.textContent = S.lead_status;
     lp.className = `pill pill-${S.lead_tone}`;
 
+    const rexpBadge = S.rate_exp >= 0.50
+      ? { txt: "极鹰加息预期", cls: "pill-sell" }
+      : (S.rate_exp >= 0.15 ? { txt: "温和加息", cls: "pill-hold" } : (S.rate_exp <= -0.25 ? { txt: "降息预期", cls: "pill-buy" } : { txt: "中性预期", cls: "pill-neutral" }));
+
     document.getElementById("kpiGrid").innerHTML = `
       <div class="card">
         <div class="kpi-label"><span>QQQ · 纳指100</span><span style="color:${S.qqq_vs200_pct >= 0 ? '#14CA74' : '#FF5A79'}">vs 200SMA ${S.qqq_vs200_pct >= 0 ? '+' : ''}${S.qqq_vs200_pct}%</span></div>
@@ -573,7 +669,12 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       <div class="card">
         <div class="kpi-label"><span>DFII10 · 10Y实际利率</span><span class="pill ${S.rate_shock ? 'pill-sell' : 'pill-neutral'}">${S.rate_shock ? 'Rate Shock 红灯' : '平稳'}</span></div>
         <div class="kpi-val" style="color:#FDB52A">${S.dfii10 >= 0 ? '+' : ''}${S.dfii10.toFixed(2)}%</div>
-        <div class="kpi-sub">63日变化 ${S.dfii10_chg63 >= 0 ? '+' : ''}${S.dfii10_chg63.toFixed(2)}%（≥+0.35% 触发杀估值警报）</div>
+        <div class="kpi-sub">63日变化 ${S.dfii10_chg63 >= 0 ? '+' : ''}${S.dfii10_chg63.toFixed(2)}%（≥+0.35% 杀估值警报）</div>
+      </div>
+      <div class="card">
+        <div class="kpi-label"><span>DGS2 - DFF · 2Y加息预期</span><span class="pill ${rexpBadge.cls}">${rexpBadge.txt}</span></div>
+        <div class="kpi-val" style="color:${S.rate_exp >= 0.45 ? '#FF5A79' : (S.rate_exp <= -0.25 ? '#14CA74' : '#00C2FF')}">${S.rate_exp >= 0 ? '+' : ''}${S.rate_exp.toFixed(2)}%</div>
+        <div class="kpi-sub">2Y美债 ${S.dgs2.toFixed(2)}% (63日 ${S.dgs2_chg63 >= 0 ? '+' : ''}${S.dgs2_chg63.toFixed(2)}%) vs 政策利率 ${S.dff.toFixed(2)}%</div>
       </div>
     `;
 
@@ -726,6 +827,9 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 
       const baaChgStr = `${S.baa10y_chg63 >= 0 ? "+" : ""}${S.baa10y_chg63.toFixed(2)}%`;
       document.getElementById("baaTag").textContent = `BAA10Y 信用利差 ${S.baa10y.toFixed(2)}% (63日 ${baaChgStr})`;
+      const rexpStr = `${S.rate_exp >= 0 ? "+" : ""}${S.rate_exp.toFixed(2)}%`;
+      const dgs2ChgStr = `${S.dgs2_chg63 >= 0 ? "+" : ""}${S.dgs2_chg63.toFixed(2)}%`;
+      document.getElementById("hawkTag").textContent = `2Y美债 ${S.dgs2.toFixed(2)}% | 预期利差 ${rexpStr} (63日2Y ${dgs2ChgStr})`;
 
       // Second & Third charts: V3 & V4 4-State Regime Background Bands
       const STATE_META = {
@@ -918,6 +1022,21 @@ HTML_TEMPLATE = """<!DOCTYPE html>
           states: DATA.states_v4, strength: DATA.state_strength_v4, streak: DATA.state_streak_v4,
           g15: DATA.green_15d_v4, r15: DATA.red_15d_v4,
           dsRed80: DATA.days_since_red80_v4, dsGreen80: DATA.days_since_green80_v4,
+        }
+      );
+
+      renderRegimeChart(
+        "regimeStatusBarV5",
+        "regimeChartV5",
+        {
+          state: S.cur_state_v5, strength: S.cur_strength_v5, streak: S.cur_streak_days_v5,
+          g15: S.cur_green_15d_v5, r15: S.cur_red_15d_v5,
+          dsRed80: S.cur_days_since_red80_v5, dsGreen80: S.cur_days_since_green80_v5,
+        },
+        {
+          states: DATA.states_v5, strength: DATA.state_strength_v5, streak: DATA.state_streak_v5,
+          g15: DATA.green_15d_v5, r15: DATA.red_15d_v5,
+          dsRed80: DATA.days_since_red80_v5, dsGreen80: DATA.days_since_green80_v5,
         }
       );
     }
