@@ -1,6 +1,4 @@
-"""Build unified 4-in-1 Macro & Sector Cycle chart page (macro_cycle.html):
-QQQ + SMH + Net Liquidity (WALCL-TGA-RRP, optional +60d lead) + DFII10 Real Yield (optional inverted).
-"""
+"""Build Macro Cycle page (macro_cycle.html) aligned to V5: Chart 1 (QQQ + SMH + NetLiq 0d sync + DFII10 default inverted & +60d/~42td lead) + V5 (default) / V4 / V3 4-state regime bands."""
 
 from __future__ import annotations
 
@@ -304,7 +302,7 @@ def build_payload() -> dict:
     days_since_red80_v5 = m_v5["days_since_red80"].reindex(dates)
     days_since_green80_v5 = m_v5["days_since_green80"].reindex(dates)
 
-    # +60 calendar day shifted Net Liquidity projection series (for visual lead alignment)
+    # +60 calendar day (~42 trading day) shifted DFII10 projection series (matches V5 top-shock lag)
     lead_dates = [d + pd.Timedelta(days=60) for d in dates]
     lead_dates_str = [d.strftime("%Y-%m-%d") for d in lead_dates]
 
@@ -316,6 +314,7 @@ def build_payload() -> dict:
     s_s200 = float(smh_sma200.iloc[-1])
     nl_last = float(net_liq.iloc[-1])
     nl_chg63 = float(nl_last - net_liq.iloc[-64]) if len(net_liq) > 64 else 0.0
+    nl_chg63_pct = float((nl_last / net_liq.iloc[-64] - 1.0) * 100.0) if len(net_liq) > 64 else 0.0
     df_last = float(dfii.iloc[-1])
     df_chg63 = float(df_last - dfii.iloc[-64]) if len(dfii) > 64 else 0.0
     df_sma126 = float(dfii.rolling(126).mean().iloc[-1])
@@ -331,7 +330,8 @@ def build_payload() -> dict:
     else:
         lead_status, lead_tone = "双破200日线 · 出清避险", "hold"
 
-    rate_shock = (df_last > df_sma126) and (df_chg63 >= 0.35)
+    rate_shock = (df_last > df_sma126) and (df_chg63 >= 0.30)
+    hawk_reprice_now = bool(hawk_reprice.reindex(dates).iloc[-1])
     baa_last = float(baa_d.iloc[-1])
     baa_chg63 = float(baa_last - baa_d.iloc[-64]) if len(baa_d) > 64 else 0.0
     dgs2_last = float(dgs2_d.iloc[-1])
@@ -359,6 +359,7 @@ def build_payload() -> dict:
             "smh_vs200_pct": round((s_last / s_s200 - 1.0) * 100.0, 1),
             "net_liq_b": round(nl_last, 1),
             "net_liq_chg63_b": round(nl_chg63, 1),
+            "net_liq_chg63_pct": round(nl_chg63_pct, 1),
             "dfii10": round(df_last, 2),
             "dfii10_chg63": round(df_chg63, 2),
             "baa10y": round(baa_last, 2),
@@ -368,6 +369,7 @@ def build_payload() -> dict:
             "dff": round(dff_last, 2),
             "rate_exp": round(rate_exp_last, 2),
             "rate_shock": bool(rate_shock),
+            "hawk_reprice": hawk_reprice_now,
             "lead_status": lead_status,
             "lead_tone": lead_tone,
             "cur_state": cur_state,
@@ -431,7 +433,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ApexStock · QQQ × SMH × NetLiq × DFII10 同图周期追踪</title>
+  <title>ApexStock · 宏观水息 V5 × QQQ / SMH 周期追踪</title>
   <script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
   <style>
     :root {
@@ -517,7 +519,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
           <span class="pill" id="leadPill"></span>
         </h1>
         <div class="sub">
-          上游水龙头（NetLiq +60天领先 / DFII10 实际利率）→ 先行先锋（SMH 半导体）→ 大盘（QQQ）同图共振与背离检验
+          V5 四维框架：NetLiq 同步水位(0偏移) / DFII10 实际利率(+42交易日≈60天领先) / BAA10Y 信用利差 / 2Y加息预期(DGS2-DFF) × SMH & QQQ
         </div>
       </div>
       <div class="toolbar">
@@ -532,9 +534,9 @@ HTML_TEMPLATE = """<!DOCTYPE html>
           <button class="rng-btn active" data-scale="norm">归一化 (起点=100)</button>
           <button class="rng-btn" data-scale="log">LOG 价格 ($)</button>
         </div>
-        <label class="toggle-lbl" title="将净流动性向右平移60个自然日（展示领先2个月的指引效果）">
-          <input type="checkbox" id="leadToggle" checked />
-          <span>NetLiq +60天领先</span>
+        <label class="toggle-lbl" title="将10Y实际利率向右平移60个自然日（≈42交易日，对齐V5顶部杀估值传导滞后）">
+          <input type="checkbox" id="dfiiLeadToggle" checked />
+          <span>DFII10 +60天领先</span>
         </label>
         <label class="toggle-lbl" title="实际利率下跌利好股市，倒置后四线同向共振">
           <input type="checkbox" id="invDfiiToggle" checked />
@@ -562,30 +564,51 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       <div class="legend-hint">
         <span><b style="color:#00C2FF">━ QQQ</b> (左轴)</span>
         <span><b style="color:#CB3CFF">━ SMH</b> (左轴 · 先行大盘)</span>
-        <span><b style="color:#14CA74">━ NetLiq 美元净流动性</b> (右外轴1 · $B)</span>
-        <span><b style="color:#FDB52A">━ DFII10 10Y实际利率</b> (右外轴2 · %，默认倒置：向下跌=利率飙升杀估值)</span>
+        <span><b style="color:#14CA74">━ NetLiq 美元净流动性</b> (右外轴1 · $B，同步0偏移)</span>
+        <span><b style="color:#FDB52A">━ DFII10 10Y实际利率</b> (右外轴2 · %，默认倒置并右移+60天≈42交易日：向下跌=利率飙升杀估值)</span>
       </div>
     </div>
 
     <div class="card">
       <div style="margin-bottom:8px;">
-        <div style="font-size:15px;font-weight:700;">非线性宏观四态背景色带 V3（纯大盘 QQQ + 宏观，排除 SMH 噪音）× QQQ / SMH / SOXL / TQQQ 走势对照</div>
+        <div style="font-size:15px;font-weight:700;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;">
+          <span>非线性宏观四态背景色带 V5（当前默认定稿：水 NetLiq% + 息 DFII10 + 信 BAA10Y + 2Y加息预期 HawkTop）× QQQ / SMH / SOXL / TQQQ 走势对照</span>
+          <span id="hawkTag" style="font-size:12px;font-weight:600;color:var(--text-sec);"></span>
+        </div>
         <div style="font-size:12px;color:var(--muted);display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:4px;">
           <span>色带深浅 = 当周强度（浅→深）：</span>
           <span style="display:inline-flex;align-items:center;gap:5px;"><i style="display:inline-block;width:28px;height:10px;border-radius:3px;background:linear-gradient(90deg,rgba(20,202,116,0.12),rgba(20,202,116,0.52));"></i>绿 底部/宽松强度</span>
           <span style="display:inline-flex;align-items:center;gap:5px;"><i style="display:inline-block;width:28px;height:10px;border-radius:3px;background:linear-gradient(90deg,rgba(0,194,255,0.08),rgba(0,194,255,0.38));"></i>蓝 加速/乖离热度</span>
           <span style="display:inline-flex;align-items:center;gap:5px;"><i style="display:inline-block;width:28px;height:10px;border-radius:3px;background:linear-gradient(90deg,rgba(253,181,42,0.10),rgba(253,181,42,0.38));"></i>黄 回调深度</span>
           <span style="display:inline-flex;align-items:center;gap:5px;"><i style="display:inline-block;width:28px;height:10px;border-radius:3px;background:linear-gradient(90deg,rgba(255,90,121,0.12),rgba(255,90,121,0.52));"></i>红 冲击杀伤烈度</span>
+          <span style="color:var(--text-sec);">| 较V4新增：2Y美债63日≥+0.45%且DGS2-DFF≥+0.30%抓顶（底部规则不变）</span>
         </div>
       </div>
-      <div id="regimeStatusBar" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px;"></div>
-      <div id="regimeChart" style="width:100%;height:440px;"></div>
+      <div id="regimeStatusBarV5" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px;"></div>
+      <div id="regimeChartV5" style="width:100%;height:440px;"></div>
+      <div class="rule-box">
+        <div class="rule-title">📌 实盘执行铁律（V5 宏观买点确认：最好绿线、至少蓝线、纯红绝不进）</div>
+        <div class="rule-grid">
+          <div class="rule-item">
+            <b style="color:#14CA74">🟢 最好绿线（或近15日刚出过绿）</b>
+            <code>BOTTOM_EASE</code> 当日或前 15 交易日内有绿（含离 <code>绿≥80% ≤ 15</code> 天，兼容右侧买点微滞后如 16-02 / 19-01）+ 主策略触发 = 最高胜率大底共振（历史 5/5）。
+          </div>
+          <div class="rule-item">
+            <b style="color:#00C2FF">🔵 至少蓝线（防无绿底踏空）</b>
+            若遇到大盘浅回调（-10% ~ -14%）全程未出绿线（如 26-03），须等退出红带并切回 <code>MID_UP</code> 蓝线 + SOXL 主策略右侧信号再上车。
+          </div>
+          <div class="rule-item">
+            <b style="color:#FF5A79">🔴 纯红绝不进（防腰斩铁律）</b>
+            处于 <code>TOP_SHOCK</code> 且前 15 日 <code>0</code> 绿时严禁抄底接飞刀（避开 08-10 雷曼与 22-05 半山腰假底）；卖点仍交由 SOXL 主策略 <code>TP3h</code> 主动止盈，不等红带。
+          </div>
+        </div>
+      </div>
     </div>
 
     <div class="card">
       <div style="margin-bottom:8px;">
         <div style="font-size:15px;font-weight:700;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;">
-          <span>非线性宏观四态背景色带 V4（水 NetLiq% + 息 DFII10 + 信 BAA10Y 三足鼎立）× QQQ / SMH / SOXL / TQQQ 走势对照</span>
+          <span>非线性宏观四态背景色带 V4（历史对照：水 NetLiq% + 息 DFII10 + 信 BAA10Y 三足鼎立）× QQQ / SMH / SOXL / TQQQ 走势对照</span>
           <span id="baaTag" style="font-size:12px;font-weight:600;color:var(--text-sec);"></span>
         </div>
         <div style="font-size:12px;color:var(--muted);display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:4px;">
@@ -603,38 +626,17 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 
     <div class="card">
       <div style="margin-bottom:8px;">
-        <div style="font-size:15px;font-weight:700;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;">
-          <span>非线性宏观四态背景色带 V5（V4 + 2Y加息预期抓顶 HawkTop）× QQQ / SMH / SOXL / TQQQ 走势对照</span>
-          <span id="hawkTag" style="font-size:12px;font-weight:600;color:var(--text-sec);"></span>
-        </div>
+        <div style="font-size:15px;font-weight:700;">非线性宏观四态背景色带 V3（历史对照：纯大盘 QQQ + NetLiq($B) + DFII10）× QQQ / SMH / SOXL / TQQQ 走势对照</div>
         <div style="font-size:12px;color:var(--muted);display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:4px;">
           <span>色带深浅 = 当周强度（浅→深）：</span>
           <span style="display:inline-flex;align-items:center;gap:5px;"><i style="display:inline-block;width:28px;height:10px;border-radius:3px;background:linear-gradient(90deg,rgba(20,202,116,0.12),rgba(20,202,116,0.52));"></i>绿 底部/宽松强度</span>
           <span style="display:inline-flex;align-items:center;gap:5px;"><i style="display:inline-block;width:28px;height:10px;border-radius:3px;background:linear-gradient(90deg,rgba(0,194,255,0.08),rgba(0,194,255,0.38));"></i>蓝 加速/乖离热度</span>
           <span style="display:inline-flex;align-items:center;gap:5px;"><i style="display:inline-block;width:28px;height:10px;border-radius:3px;background:linear-gradient(90deg,rgba(253,181,42,0.10),rgba(253,181,42,0.38));"></i>黄 回调深度</span>
           <span style="display:inline-flex;align-items:center;gap:5px;"><i style="display:inline-block;width:28px;height:10px;border-radius:3px;background:linear-gradient(90deg,rgba(255,90,121,0.12),rgba(255,90,121,0.52));"></i>红 冲击杀伤烈度</span>
-          <span style="color:var(--text-sec);">| 较V4新增：2Y美债63日≥+0.45%且DGS2-DFF≥+0.30%抓顶（底部规则不变）</span>
         </div>
       </div>
-      <div id="regimeStatusBarV5" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px;"></div>
-      <div id="regimeChartV5" style="width:100%;height:440px;"></div>
-      <div class="rule-box">
-        <div class="rule-title">📌 实盘执行铁律（V4 / V5 宏观买点确认：最好绿线、至少蓝线、纯红绝不进）</div>
-        <div class="rule-grid">
-          <div class="rule-item">
-            <b style="color:#14CA74">🟢 最好绿线（或近15日刚出过绿）</b>
-            <code>BOTTOM_EASE</code> 当日或前 15 交易日内有绿（含离 <code>绿≥80% ≤ 15</code> 天，兼容右侧买点微滞后如 16-02 / 19-01）+ 主策略触发 = 最高胜率大底共振（历史 5/5）。
-          </div>
-          <div class="rule-item">
-            <b style="color:#00C2FF">🔵 至少蓝线（防无绿底踏空）</b>
-            若遇到大盘浅回调（-10% ~ -14%）全程未出绿线（如 26-03），须等退出红带并切回 <code>MID_UP</code> 蓝线 + SOXL 主策略右侧信号再上车。
-          </div>
-          <div class="rule-item">
-            <b style="color:#FF5A79">🔴 纯红绝不进（防腰斩铁律）</b>
-            处于 <code>TOP_SHOCK</code> 且前 15 日 <code>0</code> 绿时严禁抄底接飞刀（避开 08-10 雷曼与 22-05 半山腰假底）；卖点仍交由 SOXL 主策略 <code>TP3h</code> 主动止盈，不等红带。
-          </div>
-        </div>
-      </div>
+      <div id="regimeStatusBar" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px;"></div>
+      <div id="regimeChart" style="width:100%;height:440px;"></div>
     </div>
   </div>
 
@@ -646,15 +648,17 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     lp.textContent = S.lead_status;
     lp.className = `pill pill-${S.lead_tone}`;
 
-    const rexpBadge = S.rate_exp >= 0.50
-      ? { txt: "极鹰加息预期", cls: "pill-sell" }
-      : (S.rate_exp >= 0.15 ? { txt: "温和加息", cls: "pill-hold" } : (S.rate_exp <= -0.25 ? { txt: "降息预期", cls: "pill-buy" } : { txt: "中性预期", cls: "pill-neutral" }));
+    const rexpBadge = S.hawk_reprice
+      ? { txt: "HawkTop 警报", cls: "pill-sell" }
+      : (S.rate_exp >= 0.50
+        ? { txt: "极鹰加息预期", cls: "pill-sell" }
+        : (S.rate_exp >= 0.30 ? { txt: "鹰派加息预期", cls: "pill-hold" } : (S.rate_exp <= -0.25 ? { txt: "降息预期", cls: "pill-buy" } : { txt: "中性预期", cls: "pill-neutral" })));
 
     document.getElementById("kpiGrid").innerHTML = `
       <div class="card">
         <div class="kpi-label"><span>QQQ · 纳指100</span><span style="color:${S.qqq_vs200_pct >= 0 ? '#14CA74' : '#FF5A79'}">vs 200SMA ${S.qqq_vs200_pct >= 0 ? '+' : ''}${S.qqq_vs200_pct}%</span></div>
         <div class="kpi-val" style="color:#00C2FF">$${S.qqq.toFixed(2)}</div>
-        <div class="kpi-sub">大盘水位基准（最吃 63 日净流动性）</div>
+        <div class="kpi-sub">大盘水位基准（V5 趋势与 1Y 筹码锚）</div>
       </div>
       <div class="card">
         <div class="kpi-label"><span>SMH · 半导体先行</span><span style="color:${S.smh_vs200_pct >= 0 ? '#14CA74' : '#FF5A79'}">vs 200SMA ${S.smh_vs200_pct >= 0 ? '+' : ''}${S.smh_vs200_pct}%</span></div>
@@ -662,25 +666,25 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         <div class="kpi-sub">经常提前 QQQ 3周~3个月见顶/见底</div>
       </div>
       <div class="card">
-        <div class="kpi-label"><span>NetLiq · 美元净流动性</span><span style="color:${S.net_liq_chg63_b >= 0 ? '#14CA74' : '#FF5A79'}">63日 ${S.net_liq_chg63_b >= 0 ? '+' : ''}${S.net_liq_chg63_b}B</span></div>
+        <div class="kpi-label"><span>NetLiq · 美元净流动性</span><span style="color:${S.net_liq_chg63_pct >= 0 ? '#14CA74' : '#FF5A79'}">63日 ${S.net_liq_chg63_pct >= 0 ? '+' : ''}${S.net_liq_chg63_pct.toFixed(1)}% (${S.net_liq_chg63_b >= 0 ? '+' : ''}${S.net_liq_chg63_b}B)</span></div>
         <div class="kpi-val" style="color:#14CA74">$${S.net_liq_b.toLocaleString('en-US')}B</div>
-        <div class="kpi-sub">WALCL - TGA - RRP（领先风险资产 ~60 天）</div>
+        <div class="kpi-sub">WALCL - TGA - RRP（同步0偏移；V5 阈值 -3.0% / +3.5%）</div>
       </div>
       <div class="card">
         <div class="kpi-label"><span>DFII10 · 10Y实际利率</span><span class="pill ${S.rate_shock ? 'pill-sell' : 'pill-neutral'}">${S.rate_shock ? 'Rate Shock 红灯' : '平稳'}</span></div>
         <div class="kpi-val" style="color:#FDB52A">${S.dfii10 >= 0 ? '+' : ''}${S.dfii10.toFixed(2)}%</div>
-        <div class="kpi-sub">63日变化 ${S.dfii10_chg63 >= 0 ? '+' : ''}${S.dfii10_chg63.toFixed(2)}%（≥+0.35% 杀估值警报）</div>
+        <div class="kpi-sub">63日变化 ${S.dfii10_chg63 >= 0 ? '+' : ''}${S.dfii10_chg63.toFixed(2)}%（≥+0.30% 警报，传导滞后约42交易日）</div>
       </div>
       <div class="card">
         <div class="kpi-label"><span>DGS2 - DFF · 2Y加息预期</span><span class="pill ${rexpBadge.cls}">${rexpBadge.txt}</span></div>
         <div class="kpi-val" style="color:${S.rate_exp >= 0.45 ? '#FF5A79' : (S.rate_exp <= -0.25 ? '#14CA74' : '#00C2FF')}">${S.rate_exp >= 0 ? '+' : ''}${S.rate_exp.toFixed(2)}%</div>
-        <div class="kpi-sub">2Y美债 ${S.dgs2.toFixed(2)}% (63日 ${S.dgs2_chg63 >= 0 ? '+' : ''}${S.dgs2_chg63.toFixed(2)}%) vs 政策利率 ${S.dff.toFixed(2)}%</div>
+        <div class="kpi-sub">2Y ${S.dgs2.toFixed(2)}% (63日 ${S.dgs2_chg63 >= 0 ? '+' : ''}${S.dgs2_chg63.toFixed(2)}%) vs DFF ${S.dff.toFixed(2)}%（V5 抓顶 ≥+0.45% / +0.30%）</div>
       </div>
     `;
 
     let activeDays = 1825;
     let priceScale = "norm"; // "norm" | "log"
-    let useLead60 = true;
+    let useDfiiLead60 = true;
     let invertDfii = true;
     let showSma200 = false;
     let showSoxl = true;
@@ -699,7 +703,6 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     function renderChart() {
       const i0 = getStartIdx(activeDays);
       const d = DATA.dates.slice(i0);
-      const ld = DATA.lead_dates.slice(i0);
       const qRaw = DATA.qqq.slice(i0);
       const sRaw = DATA.smh.slice(i0);
       const xRaw = (DATA.soxl || []).slice(i0);
@@ -721,6 +724,20 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       const qsY = isNorm ? qsRaw.map(v => v === null ? null : +(v / q0 * 100).toFixed(2)) : qsRaw;
       const ssY = isNorm ? ssRaw.map(v => v === null ? null : +(v / s0 * 100).toFixed(2)) : ssRaw;
 
+      let dfX = d;
+      let dfY = dfRaw;
+      if (useDfiiLead60) {
+        dfX = [];
+        dfY = [];
+        const jStart = Math.max(0, i0 - 45);
+        for (let j = jStart; j < DATA.dates.length; j++) {
+          if (DATA.lead_dates[j] >= d[0]) {
+            dfX.push(DATA.lead_dates[j]);
+            dfY.push(DATA.dfii10[j]);
+          }
+        }
+      }
+
       const traces = [
         {
           type: "scatter", mode: "lines", name: `QQQ${isNorm ? " (起点=100)" : " ($)"}`,
@@ -733,15 +750,15 @@ HTML_TEMPLATE = """<!DOCTYPE html>
           hovertemplate: isNorm ? "SMH: %{y:.1f}<extra></extra>" : "SMH: $%{y:,.2f}<extra></extra>",
         },
         {
-          type: "scatter", mode: "lines", name: useLead60 ? "NetLiq (+60天领先, $B)" : "NetLiq (同步, $B)",
-          x: useLead60 ? ld : d, y: nlRaw,
-          line: { color: "#14CA74", width: 1.9, dash: useLead60 ? "solid" : "dot" }, yaxis: "y2",
+          type: "scatter", mode: "lines", name: "NetLiq (同步, $B)",
+          x: d, y: nlRaw,
+          line: { color: "#14CA74", width: 1.9, dash: "solid" }, yaxis: "y2",
           hovertemplate: "NetLiq: $%{y:,.1f}B<extra></extra>",
         },
         {
-          type: "scatter", mode: "lines", name: invertDfii ? "DFII10 (倒置, %)" : "DFII10 (正向, %)",
-          x: d, y: dfRaw,
-          line: { color: "#FDB52A", width: 1.7 }, yaxis: "y3",
+          type: "scatter", mode: "lines", name: `DFII10 (${invertDfii ? "倒置" : "正向"}${useDfiiLead60 ? "+60天" : ""}, %)`,
+          x: dfX, y: dfY,
+          line: { color: "#FDB52A", width: 1.8, dash: useDfiiLead60 ? "solid" : "dot" }, yaxis: "y3",
           hovertemplate: "DFII10: %{y:+.2f}%<extra></extra>",
         },
       ];
@@ -761,11 +778,11 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 
       const shapes = [];
       const annotations = [];
-      if (useLead60) {
+      if (useDfiiLead60) {
         shapes.push({
           type: "rect", xref: "x", yref: "paper",
           x0: DATA.last_date, x1: DATA.lead_end_date, y0: 0, y1: 1,
-          fillcolor: "rgba(20,202,116,0.08)", line: { width: 0 }, layer: "below",
+          fillcolor: "rgba(253,181,42,0.08)", line: { width: 0 }, layer: "below",
         });
         shapes.push({
           type: "line", xref: "x", yref: "paper",
@@ -774,8 +791,8 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         });
         annotations.push({
           x: DATA.last_date, y: 1, xref: "x", yref: "paper",
-          text: "Today (+60d领先区 →)", showarrow: false, xanchor: "left", yanchor: "top",
-          font: { size: 11, color: "#14CA74" }, xshift: 6,
+          text: "Today (DFII10 +60d领先区 →)", showarrow: false, xanchor: "left", yanchor: "top",
+          font: { size: 11, color: "#FDB52A" }, xshift: 6,
         });
       }
 
@@ -829,7 +846,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       document.getElementById("baaTag").textContent = `BAA10Y 信用利差 ${S.baa10y.toFixed(2)}% (63日 ${baaChgStr})`;
       const rexpStr = `${S.rate_exp >= 0 ? "+" : ""}${S.rate_exp.toFixed(2)}%`;
       const dgs2ChgStr = `${S.dgs2_chg63 >= 0 ? "+" : ""}${S.dgs2_chg63.toFixed(2)}%`;
-      document.getElementById("hawkTag").textContent = `2Y美债 ${S.dgs2.toFixed(2)}% | 预期利差 ${rexpStr} (63日2Y ${dgs2ChgStr})`;
+      document.getElementById("hawkTag").textContent = `BAA10Y ${S.baa10y.toFixed(2)}% (${baaChgStr}) | 2Y美债 ${S.dgs2.toFixed(2)}% · 预期利差 ${rexpStr} (63日2Y ${dgs2ChgStr})`;
 
       // Second & Third charts: V3 & V4 4-State Regime Background Bands
       const STATE_META = {
@@ -1059,8 +1076,8 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       renderChart();
     });
 
-    document.getElementById("leadToggle").addEventListener("change", e => {
-      useLead60 = Boolean(e.target.checked);
+    document.getElementById("dfiiLeadToggle").addEventListener("change", e => {
+      useDfiiLead60 = Boolean(e.target.checked);
       renderChart();
     });
 
