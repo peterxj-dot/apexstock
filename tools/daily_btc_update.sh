@@ -45,7 +45,7 @@ fi
   echo "============================================================"
   echo "[START] Local: $(date '+%Y-%m-%d %H:%M:%S %Z') | UTC: $UTC_STR | Day: $UTC_DATE"
   cd "$ROOT"
-  "$PYTHON_BIN" "$ROOT/tools/download_data.py" --tickers "BTC-USD,MSTR,QQQ,TQQQ,SMH,SOXL,TECL,VGT,^VIX,^VIX3M,^VXN,^MOVE,HYG,LQD"
+  "$PYTHON_BIN" "$ROOT/tools/download_data.py" --tickers "BTC-USD,MSTR,QQQ,TQQQ,SMH,SOXL,TECL,VGT,^VIX,^VIX3M,^VXN,^MOVE,HYG,LQD,USDJPY=X,DX-Y.NYB"
   for fred_id in WALCL WTREGEN RRPONTSYD M2SL DFII10 BAA10Y DGS2 DFF T10YIE WLCFLPCL; do
     curl -4 -sL --max-time 20 "https://fred.stlouisfed.org/graph/fredgraph.csv?id=${fred_id}&cosd=2013-01-01" -o "$ROOT/data/FRED_${fred_id}.csv" || true
   done

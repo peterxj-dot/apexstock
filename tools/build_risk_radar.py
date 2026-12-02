@@ -51,16 +51,37 @@ RISK_RULES = [
 ]
 
 
+NON_ADJ_TICKERS = {"^VIX", "^VIX3M", "^VXN", "^MOVE", "USDJPY=X", "DX-Y.NYB", "CL=F", "BTC-USD"}
+
+
 def load_close(ticker: str) -> pd.Series:
     p = DATA_DIR / f"{ticker}.csv"
     df = pd.read_csv(p)
     df["Date"] = pd.to_datetime(df["Date"])
     df = df.sort_values("Date").drop_duplicates("Date", keep="last").set_index("Date")
-    if "Adj Close" in df.columns and ticker in {"QQQ", "SMH", "SOXL", "HYG", "LQD"}:
+    if "Adj Close" in df.columns and ticker not in NON_ADJ_TICKERS:
         s = pd.to_numeric(df["Adj Close"], errors="coerce")
         if s.notna().sum() > 0:
             return s
     return pd.to_numeric(df["Close"], errors="coerce")
+
+
+def load_ohlcv(ticker: str) -> pd.DataFrame:
+    p = DATA_DIR / f"{ticker}.csv"
+    if not p.is_file() or p.stat().st_size == 0:
+        return pd.DataFrame(columns=["Close", "Volume"])
+    df = pd.read_csv(p)
+    if df.empty or "Date" not in df.columns:
+        return pd.DataFrame(columns=["Close", "Volume"])
+    df["Date"] = pd.to_datetime(df["Date"])
+    df = df.sort_values("Date").drop_duplicates("Date", keep="last").set_index("Date")
+    if "Adj Close" in df.columns and ticker not in NON_ADJ_TICKERS:
+        s = pd.to_numeric(df["Adj Close"], errors="coerce")
+        close = s if s.notna().sum() > 0 else pd.to_numeric(df["Close"], errors="coerce")
+    else:
+        close = pd.to_numeric(df["Close"], errors="coerce")
+    vol = pd.to_numeric(df["Volume"], errors="coerce") if "Volume" in df.columns else pd.Series(np.nan, index=df.index)
+    return pd.DataFrame({"Close": close, "Volume": vol})
 
 
 def is_earnings_season(dt: pd.Timestamp) -> bool:
@@ -163,10 +184,345 @@ def _load_fred_series(sid: str) -> pd.Series:
     return df.dropna().drop_duplicates("Date", keep="last").sort_values("Date").set_index("Date")["Value"]
 
 
+def _safe_num(val: object, nd: int = 2, default: float = 0.0) -> float:
+    try:
+        f = float(val)
+        if np.isnan(f) or np.isinf(f):
+            return default
+        return round(f, nd)
+    except Exception:
+        return default
+
+
+def _compute_v5_regime(df: pd.DataFrame) -> tuple[pd.Series, pd.Series]:
+    """Compute V5 4-state macro regime & quantized strength matching build_macro_cycle.py."""
+    all_d = df.index
+    walcl = _load_fred_series("WALCL")
+    tga = _load_fred_series("WTREGEN")
+    rrp = _load_fred_series("RRPONTSYD")
+    dfii10 = _load_fred_series("DFII10")
+    baa10y = _load_fred_series("BAA10Y")
+    dgs2 = _load_fred_series("DGS2")
+    dff = _load_fred_series("DFF")
+    if walcl.empty or tga.empty or rrp.empty or dfii10.empty or baa10y.empty or dgs2.empty or dff.empty:
+        return pd.Series("MID_UP", index=all_d), pd.Series(0.4, index=all_d, dtype=float)
+
+    walcl_b = walcl / 1000.0 if walcl.median() > 100_000 else walcl
+    tga_b = tga / 1000.0 if tga.median() > 10_000 else tga
+    rrp_b = rrp / 1000.0 if rrp.median() > 10_000 else rrp
+    walcl_b.index = walcl_b.index + pd.Timedelta(days=2)
+    tga_b.index = tga_b.index + pd.Timedelta(days=2)
+    rrp_b.index = rrp_b.index + pd.Timedelta(days=1)
+
+    nl_idx = all_d.union(walcl_b.index).union(tga_b.index).union(rrp_b.index).sort_values()
+    nl_v5 = (
+        walcl_b.reindex(nl_idx).ffill()
+        - tga_b.reindex(nl_idx).ffill()
+        - rrp_b.reindex(nl_idx).ffill()
+    ).dropna().reindex(all_d).ffill()
+
+    def _lag1(s: pd.Series) -> pd.Series:
+        s2 = s.copy()
+        s2.index = s2.index + pd.Timedelta(days=1)
+        return s2.reindex(all_d.union(s2.index)).ffill().reindex(all_d)
+
+    df_v5 = _lag1(dfii10)
+    baa_v5 = _lag1(baa10y)
+    dgs2_v5 = _lag1(dgs2)
+    dff_v5 = _lag1(dff)
+
+    qqq_s = df["QQQ"]
+    qqq_sma50 = qqq_s.rolling(50).mean()
+    qqq_sma200 = qqq_s.rolling(200).mean()
+    qqq_p1y = qqq_s.rolling(252, min_periods=60).apply(
+        lambda x: float(np.mean(x <= x[-1]) * 100.0), raw=True
+    )
+
+    nl_s = nl_v5.ewm(span=15, adjust=False).mean()
+    nl_pct63 = nl_s / nl_s.shift(63) - 1.0
+    nl_pct126 = nl_s / nl_s.shift(126) - 1.0
+    df_s = df_v5.ewm(span=15, adjust=False).mean()
+    df_63_s = df_s - df_s.shift(63)
+    df_sma126_s = df_s.rolling(126).mean()
+    df_63_lag = df_63_s.shift(42)
+    df_s_lag = df_s.shift(42)
+    df_sma126_lag = df_sma126_s.shift(42)
+
+    baa_s = baa_v5.ewm(span=15, adjust=False).mean()
+    baa_63 = baa_s - baa_s.shift(63)
+    baa_21 = baa_s - baa_s.shift(21)
+    baa_sma126 = baa_s.rolling(126).mean()
+    baa_rising = baa_s > baa_s.shift(10)
+    baa_crack = (baa_63 >= 0.35) & (baa_s > baa_sma126)
+    baa_severe = (baa_63 >= 0.49) & (baa_s > baa_sma126)
+    credit_meltdown = (baa_21 >= 0.35) & baa_rising & (baa_s >= 3.50) & (df_63_s >= 0.0)
+
+    dgs2_s = dgs2_v5.ewm(span=15, adjust=False).mean()
+    dff_s = dff_v5.ewm(span=15, adjust=False).mean()
+    rate_exp = dgs2_s - dff_s
+    dgs2_63 = dgs2_s - dgs2_s.shift(63)
+    hawk_reprice = (dgs2_63 >= 0.45) & (rate_exp >= 0.30)
+    hawk_top_sig = (hawk_reprice & (qqq_s < qqq_sma50)) | (
+        hawk_reprice.shift(21).eq(True) & (nl_pct63 < 0.0)
+    )
+
+    dual_macro_shock_v4 = (df_63_lag >= 0.30) & (df_s_lag > df_sma126_lag) & (nl_pct63 < 0.0)
+    single_macro_crack_v4 = (
+        ((df_63_lag >= 0.30) & (df_s_lag > df_sma126_lag))
+        | (nl_pct63 <= -0.030)
+        | ((nl_pct63 < -0.018) & (nl_pct126 < -0.018))
+        | baa_crack
+    ) & (qqq_s < qqq_sma50)
+    qqq_trend_break_v4 = (qqq_s < qqq_sma200) & ((nl_pct63 < 0.0) | (df_63_lag >= 0.20) | baa_severe)
+    is_top_v5 = dual_macro_shock_v4 | single_macro_crack_v4 | qqq_trend_break_v4 | credit_meltdown | hawk_top_sig
+
+    active_dual_tighten_v4 = (nl_pct63 <= -0.030) & (df_63_s >= 0.20)
+    bot_block_v4 = active_dual_tighten_v4 | credit_meltdown
+    is_bot_v5 = ((qqq_p1y <= 10.0) & (~bot_block_v4)) | (
+        ((df_63_s <= -0.25) | (nl_pct63 >= 0.035))
+        & (~credit_meltdown)
+        & ((qqq_s < qqq_sma50) | (qqq_p1y < 60.0))
+    )
+
+    state_raw = pd.Series("MID_DOWN", index=all_d)
+    state_raw[qqq_s > qqq_sma50] = "MID_UP"
+    state_raw[is_top_v5] = "TOP_SHOCK"
+    state_raw[is_bot_v5] = "BOTTOM_EASE"
+    wk_idx = pd.Series(all_d, index=all_d).resample("W-FRI").last().dropna()
+    state_v5 = state_raw.reindex(wk_idx).reindex(all_d).ffill().fillna("MID_UP")
+
+    top_df = ((df_63_lag - 0.20) / 0.60).clip(0.0, 1.0).fillna(0.0)
+    top_nl_v4 = ((-nl_pct63 - 0.010) / 0.060).clip(0.0, 1.0).fillna(0.0)
+    top_baa_v4 = ((baa_63 - 0.20) / 0.65).clip(0.0, 1.0).fillna(0.0)
+    top_hawk_v5 = ((dgs2_63 - 0.35) / 0.65).clip(0.0, 1.0).fillna(0.0) * (rate_exp >= 0.30).astype(float)
+    top_tr = (qqq_s < qqq_sma200).astype(float) * 0.25
+    top_melt_v4 = credit_meltdown.astype(float) * 0.30
+    str_top_v5 = (0.20 + 0.35 * top_df + 0.30 * top_nl_v4 + 0.30 * top_baa_v4 + 0.35 * top_hawk_v5 + top_tr + top_melt_v4).clip(0.20, 1.0)
+
+    bot_p = ((12.0 - qqq_p1y) / 12.0).clip(0.0, 1.0).fillna(0.0)
+    bot_df = ((-df_63_s - 0.20) / 0.35).clip(0.0, 1.0).fillna(0.0)
+    bot_nl_v4 = ((nl_pct63 - 0.025) / 0.075).clip(0.0, 1.0).fillna(0.0)
+    bot_max_v4 = np.maximum(bot_p, np.maximum(bot_df, bot_nl_v4))
+    str_bot_v4 = (0.20 + 0.60 * bot_max_v4 + 0.20 * (bot_p + bot_df + bot_nl_v4).clip(0.0, 1.0)).clip(0.20, 1.0)
+    up_ext = ((qqq_s / qqq_sma50 - 1.0) / 0.12).clip(0.0, 1.0).fillna(0.0)
+    up_p = ((qqq_p1y - 60.0) / 40.0).clip(0.0, 1.0).fillna(0.0)
+    str_up = (0.20 + 0.50 * up_ext + 0.30 * up_p).clip(0.20, 1.0)
+    dn_ext = ((1.0 - qqq_s / qqq_sma50) / 0.10).clip(0.0, 1.0).fillna(0.0)
+    str_dn = (0.20 + 0.80 * dn_ext).clip(0.20, 1.0)
+
+    str_raw = pd.Series(0.4, index=all_d, dtype=float)
+    str_raw[state_raw == "MID_DOWN"] = str_dn[state_raw == "MID_DOWN"]
+    str_raw[state_raw == "MID_UP"] = str_up[state_raw == "MID_UP"]
+    str_raw[state_raw == "TOP_SHOCK"] = str_top_v5[state_raw == "TOP_SHOCK"]
+    str_raw[state_raw == "BOTTOM_EASE"] = str_bot_v4[state_raw == "BOTTOM_EASE"]
+    str_q = pd.Series(np.clip(np.round(str_raw.to_numpy(dtype=float) * 5.0) / 5.0, 0.2, 1.0), index=all_d)
+    strength_v5 = str_q.reindex(wk_idx).reindex(all_d).ffill().fillna(0.4)
+    return state_v5, strength_v5
+
+
+def _jpy_env_advice(st_v5: str, str_v5: float, q50: float, is_green: bool) -> str:
+    if is_green:
+        return "🟢 5日虚惊解除(QQQ与SMH双翻红 / 粉灯未破-3%) → 接回仓位"
+    if st_v5 in {"TOP_SHOCK", "MID_DOWN"}:
+        return "V5红/橙逆风区 → 粉灯直接重手降杠杆，红灯清3倍杠杆"
+    if st_v5 == "MID_UP" and str_v5 >= 0.799 and q50 >= 8.0:
+        return "V5强蓝主升浪(≥80%) → 粉灯暂滤过，红灯减半锁盈"
+    return "V5弱蓝/温和区 → 粉灯半仓降杠杆(SOXL→SMH)，红灯撤3倍杠杆"
+
+
+def compute_funding_shocks(df: pd.DataFrame) -> dict:
+    """Compute 3 Global Funding Shock lights with V5-corrected JPY Pink/Red/Green state machine."""
+    idx = df.index
+    usdjpy_df = load_ohlcv("USDJPY=X")
+    dxy_df = load_ohlcv("DX-Y.NYB")
+    usdjpy = usdjpy_df["Close"].reindex(idx).ffill() if not usdjpy_df.empty else pd.Series(np.nan, index=idx)
+    dxy = dxy_df["Close"].reindex(idx).ffill() if not dxy_df.empty else pd.Series(np.nan, index=idx)
+
+    qqq_sma50 = df["QQQ"].rolling(50).mean()
+    qqq_sma200 = df["QQQ"].rolling(200).mean()
+    q_vs50 = (df["QQQ"] / qqq_sma50 - 1.0) * 100.0
+    usdjpy_r1 = usdjpy.pct_change(1) * 100.0
+    usdjpy_r5 = usdjpy.pct_change(5) * 100.0
+    usdjpy_p5max = usdjpy.rolling(5).max().shift(1)
+    dxy_r5 = dxy.pct_change(5) * 100.0
+
+    # Causal WaterLight check matching build_macro_cycle.py (+2d Fed weekly lag, +1d daily DFII10 lag)
+    wlc = _load_fred_series("WLCFLPCL")
+    walcl = _load_fred_series("WALCL")
+    dfii10 = _load_fred_series("DFII10")
+    if not wlc.empty and not walcl.empty and not dfii10.empty:
+        dw_b = wlc / 1000.0
+        dw_b.index = dw_b.index + pd.Timedelta(days=2)
+        wl_b = walcl / 1000.0 if walcl.median() > 100_000 else walcl
+        wl_b.index = wl_b.index + pd.Timedelta(days=2)
+        df_s1 = dfii10.copy()
+        df_s1.index = df_s1.index + pd.Timedelta(days=1)
+        dw_al = dw_b.reindex(idx.union(dw_b.index)).ffill().reindex(idx)
+        wl_al = wl_b.reindex(idx.union(wl_b.index)).ffill().reindex(idx)
+        df_al = df_s1.reindex(idx.union(df_s1.index)).ffill().reindex(idx)
+        water_light = (((dw_al.diff(5) >= 20.0) | (wl_al.pct_change(20) * 100.0 >= 4.5)) & (df_al.diff(21) < 0.0)).fillna(False)
+    else:
+        water_light = pd.Series(False, index=idx)
+
+    # V5-corrected JPY Pink -> Red / Green state machine
+    strong_bull = (df["state_v5"] == "MID_UP") & (df["strength_v5"] >= 0.799) & (q_vs50 >= 8.0)
+    pink_raw = ((usdjpy_p5max >= 155.0) & (usdjpy_r1 <= -2.0) & (df["QQQ"] > qqq_sma200)).fillna(False)
+    sig_jpy_pink = pink_raw & (~strong_bull)
+    sig_jpy_red = ((usdjpy_r5 <= -3.0) & (df["QQQ"] > qqq_sma200) & (~water_light) & (~df["deep_q2_20d"])).fillna(False)
+
+    sig_jpy_green = pd.Series(False, index=idx)
+    green_reason: dict[pd.Timestamp, str] = {}
+    r5_le_neg3 = (usdjpy_r5 <= -3.0).fillna(False)
+    for pi in np.where(sig_jpy_pink.to_numpy())[0]:
+        end_i = pi + 5
+        if end_i < len(idx) and not bool(r5_le_neg3.iloc[pi + 1 : end_i + 1].any()):
+            gd = idx[end_i]
+            sig_jpy_green.iloc[end_i] = True
+            green_reason[gd] = f"粉灯 {idx[pi].strftime('%Y-%m-%d')} 后5日未破-3%"
+
+    last_red_onset: pd.Timestamp | None = None
+    for d in sig_jpy_red[sig_jpy_red].index:
+        if d < pd.Timestamp("2018-01-01"):
+            continue
+        if last_red_onset is not None and (d - last_red_onset).days <= 30:
+            continue
+        last_red_onset = d
+        ri = idx.get_loc(d)
+        if ri + 5 < len(idx):
+            q_5d = (float(df["QQQ"].iloc[ri + 5]) / float(df["QQQ"].iloc[ri]) - 1.0) * 100.0
+            s_5d = (float(df["SMH"].iloc[ri + 5]) / float(df["SMH"].iloc[ri]) - 1.0) * 100.0
+            if q_5d > 0.0 and s_5d > 0.0:
+                gd = idx[ri + 5]
+                sig_jpy_green.iloc[ri + 5] = True
+                green_reason[gd] = f"红灯 {d.strftime('%Y-%m-%d')} 后5日双翻红 (QQQ {q_5d:+.2f}% · SMH {s_5d:+.2f}%)"
+
+    sig_move = ((df["MOVE"] >= 110.0) & (df["MOVE"] > df["move_sma60"] * 1.20)).fillna(False)
+    sig_dxy = ((dxy_r5 >= 2.0) & (dxy > dxy.rolling(20).mean())).fillna(False)
+
+    def _jpy_ctx_tip(d: pd.Timestamp, title: str, is_green: bool) -> str:
+        st_v5 = str(df.loc[d, "state_v5"])
+        str_v5 = float(df.loc[d, "strength_v5"])
+        q50_val = _safe_num(q_vs50.loc[d], 1)
+        adv = _jpy_env_advice(st_v5, str_v5, q50_val, is_green)
+        reason_line = f"解除依据: {green_reason[d]}<br>" if (is_green and d in green_reason) else ""
+        return (
+            f"USD/JPY {_safe_num(usdjpy.loc[d], 2):.2f} (1日 {_safe_num(usdjpy_r1.loc[d], 2):+.2f}% / 5日 {_safe_num(usdjpy_r5.loc[d], 2):+.2f}%)<br>"
+            f"{reason_line}"
+            f"背景: V5={st_v5} {int(round(str_v5 * 100))}% · QQQ/50均 {q50_val:+.1f}%<br>"
+            f"对策: {adv}"
+        )
+
+    cur_jpy = _safe_num(usdjpy.iloc[-1], 2)
+    cur_st = str(df["state_v5"].iloc[-1])
+    cur_str = float(df["strength_v5"].iloc[-1])
+    cur_q50 = _safe_num(q_vs50.iloc[-1], 1)
+    if bool(sig_jpy_red.iloc[-1]):
+        jpy_mode, jpy_status = "red", "🔴 红灯确认"
+    elif bool(sig_jpy_pink.iloc[-1]):
+        jpy_mode, jpy_status = "pink", "🩷 粉灯预警"
+    elif bool(sig_jpy_green.iloc[-1]):
+        jpy_mode, jpy_status = "green", "🟢 绿灯解除"
+    elif cur_jpy >= 155.0:
+        jpy_mode, jpy_status = "warn", "⚠️ 贴近160红线戒备"
+    else:
+        jpy_mode, jpy_status = "ok", "🟢 平稳"
+
+    jpy_hits_any = (sig_jpy_pink | sig_jpy_red | sig_jpy_green)
+    jpy_last = jpy_hits_any[jpy_hits_any].index[-1].strftime("%Y-%m-%d") if jpy_hits_any.any() else "无"
+    jpy_card = {
+        "key": "jpy",
+        "name": "💴 高位日元套息三色灯",
+        "ticker": "USD/JPY × V5背景",
+        "rule": "🩷 ≥155且1日≤-2%(滤强蓝) · 🔴 5日≤-3%(滤放水) · 🟢 粉/红灯5日虚惊解除",
+        "audit_note": f"当前 V5={cur_st}({int(round(cur_str * 100))}%) · {_jpy_env_advice(cur_st, cur_str, cur_q50, jpy_mode == 'green')}",
+        "on": jpy_mode in {"pink", "red"},
+        "warn": jpy_mode == "warn",
+        "status_text": jpy_status,
+        "metric": f"JPY {cur_jpy:.2f} · 1日 {_safe_num(usdjpy_r1.iloc[-1], 2):+.2f}% / 5日 {_safe_num(usdjpy_r5.iloc[-1], 2):+.2f}%",
+        "last_date": jpy_last,
+    }
+
+    move_on = bool(sig_move.iloc[-1])
+    move_hits = sig_move[sig_move].index
+    move_card = {
+        "key": "move",
+        "name": "🏛️ 美债锚失稳灯",
+        "ticker": "^MOVE",
+        "rule": "MOVE ≥ 110 且 > 60日均线 × 1.20",
+        "audit_note": "12年 11次 · SOXL 42日回撤≤-15% 命中 82% (9/11)",
+        "on": move_on,
+        "warn": False,
+        "status_text": "🔴 今日亮灯" if move_on else "🟢 平稳",
+        "metric": f"MOVE {_safe_num(df['MOVE'].iloc[-1], 1):.1f} vs 60均×1.2 {_safe_num(df['move_sma60'].iloc[-1] * 1.2, 1):.1f}",
+        "last_date": move_hits[-1].strftime("%Y-%m-%d") if len(move_hits) > 0 else "无",
+    }
+
+    dxy_on = bool(sig_dxy.iloc[-1])
+    dxy_hits = sig_dxy[sig_dxy].index
+    dxy_card = {
+        "key": "dxy",
+        "name": "💵 强美元抽血灯",
+        "ticker": "DX-Y.NYB",
+        "rule": "DXY 5日 ≥ +2.0% 且 > 20日均线",
+        "audit_note": "12年 20次 · SOXL 42日回撤≤-15% 命中 75% (15/20)",
+        "on": dxy_on,
+        "warn": False,
+        "status_text": "🔴 今日亮灯" if dxy_on else "🟢 平稳",
+        "metric": f"DXY {_safe_num(dxy.iloc[-1], 2):.2f} · 5日 {_safe_num(dxy_r5.iloc[-1], 2):+.2f}%",
+        "last_date": dxy_hits[-1].strftime("%Y-%m-%d") if len(dxy_hits) > 0 else "无",
+    }
+
+    lights = [jpy_card, move_card, dxy_card]
+    active_names = [c["name"] for c in lights if c["on"]]
+    watch_names = [f"{c['name']}({c['status_text']})" for c in lights if c["warn"]]
+
+    # Build independently debounced (>30 calendar days) 2018+ markers for all 5 series
+    plot_start = pd.Timestamp("2018-01-01")
+    hist_specs = [
+        ("jpy_pink", "🩷 日元粉灯预警", sig_jpy_pink, lambda d: _jpy_ctx_tip(d, "粉灯", False)),
+        ("jpy", "🔴 日元红灯确认", sig_jpy_red, lambda d: _jpy_ctx_tip(d, "红灯", False)),
+        ("jpy_green", "🟢 日元绿灯(5日虚惊解除)", sig_jpy_green, lambda d: _jpy_ctx_tip(d, "绿灯", True)),
+        ("move", "🏛️ 美债锚失稳灯", sig_move, lambda d: f"MOVE {_safe_num(df.loc[d, 'MOVE'], 1):.1f} (60均 {_safe_num(df.loc[d, 'move_sma60'], 1):.1f})"),
+        ("dxy", "💵 强美元抽血灯", sig_dxy, lambda d: f"DXY {_safe_num(dxy.loc[d], 2):.2f} (5日 {_safe_num(dxy_r5.loc[d], 2):+.2f}%)"),
+    ]
+    history_points: dict[str, dict] = {}
+    for key, label, ser, tip_fn in hist_specs:
+        b_dates, b_soxl, b_text = [], [], []
+        last_dt_pt: pd.Timestamp | None = None
+        for d in ser[ser].index:
+            if d < plot_start:
+                continue
+            if last_dt_pt is not None and (d - last_dt_pt).days <= 30:
+                continue
+            last_dt_pt = d
+            d_str = d.strftime("%Y-%m-%d")
+            q_px = _safe_num(df.loc[d, "QQQ"], 2)
+            t_px = _safe_num(df.loc[d, "TQQQ"], 2)
+            s_px = _safe_num(df.loc[d, "SMH"], 2)
+            x_px = _safe_num(df.loc[d, "SOXL"], 2)
+            b_dates.append(d_str)
+            b_soxl.append(x_px)
+            b_text.append(
+                f"{label} ({d_str})<br>"
+                f"{tip_fn(d)}<br>"
+                f"QQQ ${q_px:.2f} · TQQQ ${t_px:.2f} · SMH ${s_px:.2f} · SOXL ${x_px:.2f}"
+            )
+        history_points[key] = {"dates": b_dates, "soxl": b_soxl, "text": b_text}
+
+    return {
+        "lights": lights,
+        "active_count": len(active_names),
+        "active_names": active_names,
+        "watch_names": watch_names,
+        "history_points": history_points,
+    }
+
+
 def compute_risk_data() -> dict:
     soxl = load_close("SOXL")
     smh = load_close("SMH")
     qqq = load_close("QQQ")
+    tqqq = load_close("TQQQ")
     vix = load_close("^VIX")
     vix3m = load_close("^VIX3M")
     vxn = load_close("^VXN")
@@ -178,6 +534,7 @@ def compute_risk_data() -> dict:
         "SOXL": soxl,
         "SMH": smh,
         "QQQ": qqq,
+        "TQQQ": tqqq,
         "VIX": vix,
         "VIX3M": vix3m,
         "VXN": vxn,
@@ -247,6 +604,9 @@ def compute_risk_data() -> dict:
         df["NetLiq_lead60_B"] = np.nan
         df["RRP_B"] = np.nan
         df["RealYield"] = np.nan
+
+    df["deep_q2_20d"] = df["is_deep_q2"].rolling(20).max().fillna(0).astype(bool)
+    df["state_v5"], df["strength_v5"] = _compute_v5_regime(df)
 
     last_dt = df.index[-1]
     last = df.iloc[-1]
@@ -405,6 +765,7 @@ def compute_risk_data() -> dict:
 
     hi_pts = plot_df[plot_df["high_alt_warn"]]
     inv_pts = plot_df[plot_df["sig_vix_inv"]]
+    funding_shocks = compute_funding_shocks(df)
 
     return {
         "live": {
@@ -426,6 +787,7 @@ def compute_risk_data() -> dict:
             "rrp_b": round(float(last["RRP_B"]), 1) if pd.notna(last["RRP_B"]) else 0.0,
             "real_yield": round(float(last["RealYield"]), 2) if pd.notna(last["RealYield"]) else 0.0,
             "warn_score": ws,
+            "deep_q2_20d": bool(last["deep_q2_20d"]),
             "is_earnings_season": earn_season,
             "light": light,
             "light_label": light_label,
@@ -445,6 +807,7 @@ def compute_risk_data() -> dict:
         },
         "news": news,
         "bottom_tracker": bottom_tracker,
+        "funding_shocks": funding_shocks,
         "series": {
             "dates": dates,
             "soxl": [round(float(x), 2) for x in plot_df["SOXL"]],
@@ -455,6 +818,10 @@ def compute_risk_data() -> dict:
             "hyg_lqd": [round(float(x), 4) for x in plot_df["hyg_lqd"]],
             "hyg_lqd_sma50": [round(float(x), 4) if pd.notna(x) else None for x in plot_df["hyg_lqd_sma50"]],
             "qqq": [round(float(x), 2) for x in plot_df["QQQ"]],
+            "tqqq": [round(float(x), 2) for x in plot_df["TQQQ"]],
+            "smh": [round(float(x), 2) for x in plot_df["SMH"]],
+            "states_v5": [str(x) for x in plot_df["state_v5"]],
+            "strengths_v5": [round(float(x), 2) for x in plot_df["strength_v5"]],
             "net_liq_b": [round(float(x), 1) if pd.notna(x) else None for x in plot_df["NetLiq_B"]],
             "net_liq_lead60_b": [round(float(x), 1) if pd.notna(x) else None for x in plot_df["NetLiq_lead60_B"]],
             "net_liq_lead60_dates": net_liq_lead60_dates,
@@ -471,10 +838,11 @@ def compute_risk_data() -> dict:
 
 
 def render_html(payload: dict) -> str:
-    live_json = json.dumps(payload["live"], separators=(",", ":"), ensure_ascii=False)
-    news_json = json.dumps(payload["news"], separators=(",", ":"), ensure_ascii=False)
-    bottom_json = json.dumps(payload["bottom_tracker"], separators=(",", ":"), ensure_ascii=False)
-    series_json = json.dumps(payload["series"], separators=(",", ":"), ensure_ascii=False)
+    live_json = json.dumps(payload["live"], separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+    news_json = json.dumps(payload["news"], separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+    bottom_json = json.dumps(payload["bottom_tracker"], separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+    funding_json = json.dumps(payload["funding_shocks"], separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+    series_json = json.dumps(payload["series"], separators=(",", ":"), ensure_ascii=False, allow_nan=False)
 
     return f"""<!DOCTYPE html>
 <html lang="zh-CN">
@@ -578,11 +946,49 @@ def render_html(payload: dict) -> str:
     .mini-chart-box {{
       background: rgba(8,16,40,0.45); border: 1px solid rgba(52,59,79,0.55); border-radius: 10px; padding: 10px 12px;
     }}
+    .funding-grid-3 {{ display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 12px; }}
+    .m-tile {{
+      background: rgba(8,16,40,0.58); border: 1px solid rgba(52,59,79,0.75); border-radius: 9px; padding: 10px 12px;
+    }}
+    .m-tile.on {{
+      border-color: rgba(255,90,121,0.75); background: rgba(255,90,121,0.12);
+      box-shadow: 0 0 0 1px rgba(255,90,121,0.2) inset;
+    }}
+    .m-tile.warn {{
+      border-color: rgba(253,181,42,0.70); background: rgba(253,181,42,0.10);
+      box-shadow: 0 0 0 1px rgba(253,181,42,0.18) inset;
+    }}
+    .m-head {{ display: flex; justify-content: space-between; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; }}
+    .m-dot {{ width: 8px; height: 8px; border-radius: 50%; display: inline-block; background: var(--green); flex-shrink: 0; }}
+    .m-tile.on .m-dot {{ background: var(--red); box-shadow: 0 0 6px var(--red); }}
+    .m-tile.warn .m-dot {{ background: var(--amber); box-shadow: 0 0 6px var(--amber); }}
+    .m-sub {{ font-size: 11px; color: var(--muted); margin-top: 3px; }}
+    .m-metric {{ font-size: 11px; color: var(--text-sec); margin-top: 4px; font-variant-numeric: tabular-nums; }}
+    .range-btns {{ display: inline-flex; gap: 6px; align-items: center; flex-wrap: wrap; }}
+    .rbtn {{
+      background: rgba(8,16,40,0.75); color: var(--text-sec); border: 1px solid var(--border);
+      border-radius: 7px; padding: 3px 10px; font-size: 11px; font-weight: 600; cursor: pointer;
+    }}
+    .rbtn:hover {{ border-color: var(--cyan); color: var(--text); }}
+    .rbtn.active {{ background: rgba(203,60,255,0.22); border-color: var(--purple); color: #fff; }}
+    .toggle-lbl {{
+      display: inline-flex; align-items: center; gap: 5px; font-size: 11px; color: var(--text-sec);
+      cursor: pointer; margin-left: 8px; user-select: none;
+    }}
+    .dot-filter-bar {{
+      display: flex; flex-wrap: wrap; align-items: center; gap: 12px;
+      margin-bottom: 10px; padding: 7px 10px;
+      background: rgba(8,16,40,0.55); border: 1px solid rgba(52,59,79,0.6); border-radius: 8px;
+    }}
+    .dot-filter-bar .toggle-lbl {{ margin-left: 0; }}
 
     @media (max-width: 1200px) {{
       .kpi-grid {{ grid-template-columns: repeat(2, 1fr); }}
       .steps-grid {{ grid-template-columns: repeat(2, 1fr); }}
       .charts-grid, .cross-box, .recent-charts {{ grid-template-columns: 1fr; }}
+    }}
+    @media (max-width: 960px) {{
+      .funding-grid-3 {{ grid-template-columns: 1fr; }}
     }}
     @media (max-width: 680px) {{
       .kpi-grid, .steps-grid {{ grid-template-columns: 1fr; }}
@@ -596,6 +1002,7 @@ def render_html(payload: dict) -> str:
         <h1>
           <span>宏观期权 & 新闻风险雷达</span>
           <span id="lightPill" class="pill"></span>
+          <span id="bsPill" class="pill"></span>
           <span id="earnPill" class="pill pill-neutral"></span>
         </h1>
         <div class="sub" id="metaSub"></div>
@@ -615,6 +1022,31 @@ def render_html(payload: dict) -> str:
         <div style="font-size:11px;color:var(--muted);margin-bottom:4px;">操作建议（仅作风控雷达，不直接全自动清仓）</div>
         <div style="font-size:12px;color:var(--text);" id="actionHint"></div>
       </div>
+    </div>
+
+    <div class="card" id="fundingShockCard">
+      <div class="card-title" style="flex-wrap:wrap;gap:10px;">
+        <span>全球资金面外生冲击三灯（独立高确定性信号 × V5 历史验证）</span>
+        <div class="range-btns">
+          <button type="button" class="rbtn" data-range="1Y">1Y</button>
+          <button type="button" class="rbtn" data-range="2Y">2Y</button>
+          <button type="button" class="rbtn" data-range="5Y">5Y</button>
+          <button type="button" class="rbtn active" data-range="ALL">2018+</button>
+          <label class="toggle-lbl"><input type="checkbox" id="v5BandToggle" checked /> V5 背景色带</label>
+        </div>
+      </div>
+      <div class="funding-grid-3" id="fundingTiles"></div>
+      <div class="dot-filter-bar">
+        <span style="font-size:11px;color:var(--muted);">独立信号灯显示（各自 >30 天去重，仅显首点）：</span>
+        <label class="toggle-lbl"><input type="checkbox" class="dot-toggle" data-bucket="jpy_pink" checked /> 🩷 日元粉灯预警</label>
+        <label class="toggle-lbl"><input type="checkbox" class="dot-toggle" data-bucket="jpy" checked /> 🔴 日元红灯确认</label>
+        <label class="toggle-lbl"><input type="checkbox" class="dot-toggle" data-bucket="jpy_green" checked /> 🟢 日元绿灯(5日虚惊解除)</label>
+        <label class="toggle-lbl"><input type="checkbox" class="dot-toggle" data-bucket="move" checked /> 🏛️ 美债锚失稳 (MOVE)</label>
+        <label class="toggle-lbl"><input type="checkbox" class="dot-toggle" data-bucket="dxy" checked /> 💵 强美元抽血 (DXY)</label>
+        <button type="button" class="rbtn" id="dotAllBtn" style="margin-left:auto;">全选</button>
+        <button type="button" class="rbtn" id="dotNoneBtn">全清空</button>
+      </div>
+      <div id="chartFundingV5" style="height:430px;"></div>
     </div>
 
     <div class="card">
@@ -790,12 +1222,24 @@ def render_html(payload: dict) -> str:
     const RISK_LIVE = {live_json};
     const NEWS = {news_json};
     const BOTTOM_TRACKER = {bottom_json};
+    const FUNDING = {funding_json};
     const S = {series_json};
 
     // Header
     const lp = document.getElementById("lightPill");
     lp.textContent = RISK_LIVE.light_label;
     lp.className = "pill " + (RISK_LIVE.light_tone === "sell" ? "pill-sell" : RISK_LIVE.light_tone === "hold" ? "pill-hold" : "pill-buy");
+    const bsp = document.getElementById("bsPill");
+    if (FUNDING.active_count > 0) {{
+      bsp.textContent = `🔴 资金冲击灯：${{FUNDING.active_names.join(" + ")}}`;
+      bsp.className = "pill pill-sell";
+    }} else if (FUNDING.watch_names && FUNDING.watch_names.length > 0) {{
+      bsp.textContent = `⚠️ 资金戒备：USD/JPY 贴近160红线`;
+      bsp.className = "pill pill-hold";
+    }} else {{
+      bsp.textContent = "🟢 资金冲击三灯：全绿平稳 (0/3)";
+      bsp.className = "pill pill-buy";
+    }}
     const ep = document.getElementById("earnPill");
     ep.textContent = RISK_LIVE.is_earnings_season ? "当前处于美股财报季 (警报权重↑)" : "非财报季 (注意区分情绪洗盘)";
     document.getElementById("metaSub").textContent = `市场数据截至 ${{RISK_LIVE.last_date}} · 新闻抓取 ${{NEWS.fetched_at}} · SOXL $${{RISK_LIVE.soxl_close}} · SMH $${{RISK_LIVE.smh_close}}`;
@@ -1060,6 +1504,135 @@ def render_html(payload: dict) -> str:
       xaxis: {{ gridcolor: "rgba(52,59,79,0.45)" }},
       legend: {{ orientation: "h", y: 1.12, x: 0 }},
     }};
+
+    // Global Funding Shock 3-Light Tiles & V5 Validation Chart
+    document.getElementById("fundingTiles").innerHTML = (FUNDING.lights || []).map(lt => `
+      <div class="m-tile ${{lt.on ? "on" : lt.warn ? "warn" : ""}}">
+        <div class="m-head">
+          <span>${{lt.name}}</span>
+          <span class="m-dot" title="${{lt.status_text}}"></span>
+        </div>
+        <div class="m-sub">${{lt.ticker}} · <b style="color:${{lt.on ? "var(--red)" : lt.warn ? "var(--amber)" : "var(--green)"}};">${{lt.status_text}}</b> · 最近触发 ${{lt.last_date}}</div>
+        <div class="m-metric"><b>实时：</b>${{lt.metric}}</div>
+        <div class="m-sub"><b>条件：</b>${{lt.rule}}</div>
+        <div class="m-sub" style="color:var(--cyan);">${{lt.audit_note}}</div>
+      </div>
+    `).join("");
+
+    const V5_META = {{
+      BOTTOM_EASE: {{ rgb: "20, 202, 116", minA: 0.09, maxA: 0.36 }},
+      MID_UP:      {{ rgb: "0, 194, 255",  minA: 0.05, maxA: 0.23 }},
+      MID_DOWN:    {{ rgb: "253, 181, 42", minA: 0.07, maxA: 0.24 }},
+      TOP_SHOCK:   {{ rgb: "255, 90, 121", minA: 0.09, maxA: 0.36 }},
+    }};
+    let curFundingRange = "ALL";
+    function renderFundingV5(rangeKey) {{
+      curFundingRange = rangeKey;
+      const n = S.dates.length;
+      const bars = rangeKey === "1Y" ? 252 : rangeKey === "2Y" ? 504 : rangeKey === "5Y" ? 1260 : n;
+      const i0 = Math.max(0, n - bars);
+      const dSlice = S.dates.slice(i0);
+      const startDate = dSlice[0] || "2018-01-01";
+      const showBands = document.getElementById("v5BandToggle").checked;
+
+      const shapes = [];
+      if (showBands && S.states_v5 && S.states_v5.length === n) {{
+        const stSlice = S.states_v5.slice(i0);
+        const strSlice = S.strengths_v5.slice(i0);
+        let segStart = 0;
+        for (let k = 1; k <= stSlice.length; k++) {{
+          const changed = k === stSlice.length || stSlice[k] !== stSlice[segStart] || strSlice[k] !== strSlice[segStart];
+          if (changed) {{
+            const meta = V5_META[stSlice[segStart]];
+            if (meta) {{
+              const sVal = strSlice[segStart] !== undefined ? strSlice[segStart] : 0.6;
+              const normS = Math.max(0, Math.min(1, (sVal - 0.2) / 0.8));
+              const alpha = +(meta.minA + (meta.maxA - meta.minA) * normS).toFixed(3);
+              shapes.push({{
+                type: "rect", xref: "x", yref: "paper",
+                x0: dSlice[segStart], x1: dSlice[Math.min(k, dSlice.length - 1)],
+                y0: 0, y1: 1, fillcolor: `rgba(${{meta.rgb}}, ${{alpha}})`, line: {{ width: 0 }}, layer: "below",
+              }});
+            }}
+            segStart = k;
+          }}
+        }}
+      }}
+
+      const filterBucket = b => {{
+        const src = (FUNDING.history_points || {{}})[b] || {{ dates: [], soxl: [], text: [] }};
+        const outD = [], outY = [], outT = [];
+        for (let j = 0; j < src.dates.length; j++) {{
+          if (src.dates[j] >= startDate) {{
+            outD.push(src.dates[j]);
+            outY.push(src.soxl[j]);
+            outT.push(src.text[j]);
+          }}
+        }}
+        return {{ dates: outD, soxl: outY, text: outT }};
+      }};
+
+      const activeBuckets = new Set();
+      document.querySelectorAll("#fundingShockCard .dot-toggle").forEach(cb => {{
+        if (cb.checked) activeBuckets.add(cb.dataset.bucket);
+      }});
+
+      const traces = [
+        {{ type: "scatter", mode: "lines", name: "QQQ ($)", x: dSlice, y: S.qqq.slice(i0), line: {{ color: "#00C2FF", width: 2.0 }} }},
+        {{ type: "scatter", mode: "lines", name: "SMH ($)", x: dSlice, y: S.smh.slice(i0), line: {{ color: "#CB3CFF", width: 1.8 }} }},
+        {{ type: "scatter", mode: "lines", name: "SOXL (3x, $)", x: dSlice, y: S.soxl.slice(i0), line: {{ color: "#FDB52A", width: 1.7 }} }},
+        {{ type: "scatter", mode: "lines", name: "TQQQ (3x, $)", x: dSlice, y: S.tqqq.slice(i0), line: {{ color: "#4ADE80", width: 1.6 }} }},
+      ];
+      const dotSpecs = [
+        ["jpy_pink", "🩷 日元粉灯预警", filterBucket("jpy_pink"), {{ color: "#F472B6", size: 9.5, symbol: "circle", line: {{ color: "#FFFFFF", width: 1.2 }} }}],
+        ["jpy", "🔴 日元红灯确认", filterBucket("jpy"), {{ color: "#FF2D55", size: 9.5, symbol: "diamond", line: {{ color: "#FFFFFF", width: 1.2 }} }}],
+        ["jpy_green", "🟢 日元绿灯(5日虚惊解除)", filterBucket("jpy_green"), {{ color: "#14CA74", size: 10.0, symbol: "triangle-up", line: {{ color: "#FFFFFF", width: 1.2 }} }}],
+        ["move", "🏛️ 美债锚失稳 (MOVE)", filterBucket("move"), {{ color: "#A855F7", size: 9.5, symbol: "triangle-down", line: {{ color: "#FFFFFF", width: 1.2 }} }}],
+        ["dxy", "💵 强美元抽血 (DXY)", filterBucket("dxy"), {{ color: "#FACC15", size: 9.5, symbol: "star", line: {{ color: "#FFFFFF", width: 0.9 }} }}],
+      ];
+      dotSpecs.forEach(([key, label, data, marker]) => {{
+        if (activeBuckets.has(key)) {{
+          traces.push({{
+            type: "scatter", mode: "markers", name: label,
+            x: data.dates, y: data.soxl, text: data.text, marker,
+            hovertemplate: "%{{text}}<extra></extra>",
+          }});
+        }}
+      }});
+
+      Plotly.react("chartFundingV5", traces, {{
+        paper_bgcolor: "rgba(0,0,0,0)",
+        plot_bgcolor: "rgba(8,16,40,0.45)",
+        font: {{ color: "#D1DBF9", size: 11 }},
+        margin: {{ l: 55, r: 20, t: 14, b: 34 }},
+        hovermode: "x unified",
+        legend: {{ orientation: "h", x: 0, y: 1.11, font: {{ size: 11 }} }},
+        xaxis: {{ gridcolor: "rgba(52,59,79,0.40)", showspikes: true }},
+        yaxis: {{ type: "log", title: "价格 (LOG $)", gridcolor: "rgba(52,59,79,0.40)", tickprefix: "$" }},
+        shapes,
+      }}, {{ responsive: true }});
+    }}
+
+    document.querySelectorAll("#fundingShockCard .rbtn[data-range]").forEach(btn => {{
+      btn.addEventListener("click", () => {{
+        document.querySelectorAll("#fundingShockCard .rbtn[data-range]").forEach(b => b.classList.remove("active"));
+        btn.classList.add("active");
+        renderFundingV5(btn.dataset.range);
+      }});
+    }});
+    document.getElementById("v5BandToggle").addEventListener("change", () => renderFundingV5(curFundingRange));
+    document.querySelectorAll("#fundingShockCard .dot-toggle").forEach(cb => {{
+      cb.addEventListener("change", () => renderFundingV5(curFundingRange));
+    }});
+    document.getElementById("dotAllBtn").addEventListener("click", () => {{
+      document.querySelectorAll("#fundingShockCard .dot-toggle").forEach(cb => {{ cb.checked = true; }});
+      renderFundingV5(curFundingRange);
+    }});
+    document.getElementById("dotNoneBtn").addEventListener("click", () => {{
+      document.querySelectorAll("#fundingShockCard .dot-toggle").forEach(cb => {{ cb.checked = false; }});
+      renderFundingV5(curFundingRange);
+    }});
+    renderFundingV5("ALL");
 
     Plotly.newPlot("chartSoxl", [
       {{ type: "scatter", mode: "lines", name: "SOXL", x: S.dates, y: S.soxl, line: {{ color: "#00C2FF", width: 1.8 }} }},

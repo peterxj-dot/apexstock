@@ -2,7 +2,7 @@
 
 ## 1. 项目目录结构与核心约定
 
-- `data/`：本地日线 CSV 数据（`QQQ.csv`、`TQQQ.csv`、`SMH.csv`、`SOXL.csv`、`TECL.csv`、`VGT.csv`、`MSTR.csv` 2010 年起；`BTC-USD.csv` 2014-09-17 起；风险波动率 `^VIX.csv`、`^VIX3M.csv`、`^VXN.csv`、`^MOVE.csv`、`HYG.csv`、`LQD.csv`；宏观 FRED `FRED_WALCL.csv`、`FRED_WTREGEN.csv`、`FRED_RRPONTSYD.csv`、`FRED_M2SL.csv`、`FRED_DFII10.csv`、`FRED_BAA10Y.csv`、`FRED_DGS2.csv`、`FRED_DFF.csv`、`FRED_T10YIE.csv`、`FRED_WLCFLPCL.csv`），由 `tools/download_data.py` 与 `tools/daily_btc_update.sh` 增量维护，自动过滤含空值的不完整交易日。
+- `data/`：本地日线 CSV 数据（`QQQ.csv`、`TQQQ.csv`、`SMH.csv`、`SOXL.csv`、`TECL.csv`、`VGT.csv`、`MSTR.csv` 2010 年起；`BTC-USD.csv` 2014-09-17 起；风险波动率与汇率 `^VIX.csv`、`^VIX3M.csv`、`^VXN.csv`、`^MOVE.csv`、`HYG.csv`、`LQD.csv`、`USDJPY=X.csv`、`DX-Y.NYB.csv`；宏观 FRED `FRED_WALCL.csv`、`FRED_WTREGEN.csv`、`FRED_RRPONTSYD.csv`、`FRED_M2SL.csv`、`FRED_DFII10.csv`、`FRED_BAA10Y.csv`、`FRED_DGS2.csv`、`FRED_DFF.csv`、`FRED_T10YIE.csv`、`FRED_WLCFLPCL.csv`），由 `tools/download_data.py` 与 `tools/daily_btc_update.sh` 增量维护，自动过滤含空值的不完整交易日。
 - `indicators/`：技术指标包（`sma`、`ema`、`macd`、`bollinger_bands`、`rsi`、`fisher_transform`、`atr`、`historical_volatility`）。
 - `tools/`：数据下载、可视化生成与自动更新脚本（`build_chart.py` -> `chart.html`；`build_soxl_zones.py` -> `soxl_monthly_zones.html`；`build_tqqq_zones.py` -> `tqqq_monthly_zones.html`；`build_tecl_zones.py` -> `tecl_monthly_zones.html`；`build_vgt_margin_compare.py` -> `vgt_margin_comparison.html`；`build_btc_zones.py` -> `btc_monthly_zones.html`；`build_mstr_zones.py` -> `mstr_monthly_zones.html`；`build_macro_cycle.py` -> `macro_cycle.html`；`build_chip_structure.py` -> `chip_structure.html`；`build_risk_radar.py` -> `risk_radar.html`；`build_panic_bottom_radar.py` -> `panic_bottom_radar.html`；`build_dashboard.py` -> `dashboard.html`；`news_sentinel.py` 30分钟新闻异动哨兵；`check_us23x5_data.py` 美股 23/5 日线格式巡检；`weekly_update.sh` 美股周更；`daily_btc_update.sh` + `com.apexstock.daily_btc_update.plist` 全量美股/BTC/MSTR/宏观 FRED 日更与全页面重建）。
 - `tmp/`：策略扫描、验证脚本与中间结果 CSV（`scan_soxl_strategies.py`、`scan_soxl_v2_lowdd.py`、`scan_paired_entry_exit.py`、`scan_exit_conditioned_reentry.py`、`validate_oos_and_tqqq.py`、`improve_bottom_timing.py`、`study_major_exits_and_backtest.py`、`test_cycle_v2_and_hybrid.py`、`test_bottom_filter_and_tp_exits.py`）。
@@ -225,7 +225,27 @@
 
 ---
 
-## 9. 自动化巡检任务
+## 9. 全球资金冲击三灯（`risk_radar.html`）与 `C2` 日元避险零踏空闭环
+
+- **三大独立全球资金冲击灯**（[build_risk_radar.py](tools/build_risk_radar.py) -> [risk_radar.html](risk_radar.html) 卡片 `#fundingShockCard` / 对数图 `#chartFundingV5`，叠加 V5 四态背景色带与 `QQQ/SMH/SOXL/TQQQ`，可独立勾选切换）：
+  - **💴 高位日元套息三色灯 (`USD/JPY × V5背景`)**：
+    - `🩷 粉灯预警 (jpy_pink)`：`前5日最高 USD/JPY ≥ 155.0 & 单日跌幅 ≤ -2.0% & QQQ > 200SMA & ~strong_bull`（强牛静默豁免：`V5 = MID_UP & strength ≥ 80% & QQQ/50SMA ≥ +8%`，自动过滤 `2026-05-01` 误报）；`2018+` 触发 3 次（`2024-07-12`、`2026-01-26`、`2026-09-04`）。
+    - `🔴 红灯确认 (jpy)`：`5日跌幅 ≤ -3.0% & QQQ > 200SMA & ~water_light & ~deep_q2_20d`（`>30` 自然日防抖）；`2018+` 共 10 次，SOXL 42日最大回撤 `≤ -15%` 命中率 `80%`（12年全样本 13 次 `77%`）。
+    - `🟢 绿灯 5日虚惊解除 (jpy_green)`：粉灯后第 5 交易日未破红灯线（5日跌幅未达 `-3.0%`），或红灯起点后第 5 交易日同时满足 `QQQ+5d > 0 & SMH+5d > 0`（`2018+` 精准标出 `2019-08-06`、`2023-03-16`、`2026-08-03` 全部 3 次虚惊，6/6 次真跌零误判）。
+    - 实时戒备：`USD/JPY ≥ 155.0` 时日元磁贴自动琥珀高亮提醒贴近 `160` 干预警戒区。
+  - **🏛️ 美债锚失稳灯 (`move`)**：`MOVE ≥ 110 & MOVE > 60SMA × 1.20`（12年 11 次，`82%` 命中）。
+  - **💵 强美元抽血灯 (`dxy`)**：`DXY 5日 ≥ +2.0% & DXY > 20SMA`（12年 20 次，`75%` 命中）。
+- **`C2` 持仓期日元避险“三路零踏空闭环”**（仅在 `C2` 持仓中出现 🩷/🔴 灯时启用；`2018–2026` 10 次事件中 6 次 `C2` 已空仓、4 次在场内）：
+  1. **逃命**：次日开盘 **100% 直接卖出**（不可挂高 `+3% ~ +5%` 限价卖——全 11 次实测中 8 次真跌有 5 次连 `+3%` 都不给，存在逆向选择风险），并记下卖出起至第 5 交易日观察窗内的**盘中最高价 `H_obs`**。
+  2. **路 1 · 5日绿灯接回**：第 5 交易日亮 🟢 绿灯 → 次日开盘直接买回。
+  3. **路 2 · 真跌挂单低吸**：未亮绿灯 → 挂限价单 `-20%`（或分批 `-15% / -25%`）低吸。
+  4. **路 3 · 突破 `H_obs` 防踏空兜底**：第 5 交易日之后若未成交低吸单，只要**日收盘价突破 `H_obs`**（不能用裸卖出价 `sell_px`，否则易被 `2023-07-31`、`2026-02-10` 类右肩反抽洗回）→ 次日开盘无条件接回；等待期间若 `C2` 主策略触发大顶离场则取消挂单跟随空仓。
+  - **实证参考（`2018–2026` 4 次 `C2` 持仓事件，双边 `0.05%` 费率）**：`-20%` 低吸 + `H_obs` 防踏空在 `2019-08`（`-6.3%`）、`2023-03`（`-3.7%`）、`2023-07`（`+24.9%`）、`2026-01`（`+24.9%`）累计筹码增厚 **`+40.7%`**（`1.407x`），且数学上零踏空风险。
+- **每日自动更新**：[daily_btc_update.sh](tools/daily_btc_update.sh) 已补充 `USDJPY=X,DX-Y.NYB` 日更拉取并自动重建 `risk_radar.html`。
+
+---
+
+## 10. 自动化巡检任务
 
 - **30 分钟大公司异动哨兵**：[news_sentinel.py](tools/news_sentinel.py) + [news_sentinel_watchlist.json](tools/news_sentinel_watchlist.json)（覆盖 Nasdaq Top 20 含 `SPCX` + `MSTR`，每 30 分钟抓取新闻、过滤高影响事件推送 Telegram，并在末尾通过 `cleanup` 清理历史哨兵会话防侧边栏堆积）。
 - **美股 23/5 日线数据格式巡检**：[check_us23x5_data.py](tools/check_us23x5_data.py)（巡检美股 23/5 交易制上线后日线 OHLCV 与盘前盘后串味异常并推送 Telegram 报告）。
