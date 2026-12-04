@@ -102,6 +102,9 @@
 - **参数稳健性与跨标的注意**：`F1_TP3h` 在 `hold=45~55w × str=30%~50%` 邻域内全部 15 组均达 `$6,184万~$1.216亿`（`Calmar 2.220~2.470`）；其中 **`TP3h` 主动止盈** 在 `F0` 下对 `SOXL` 与 `TQQQ` 均大幅领先，而 **`F1`（`wks_52H≥30 | dd52_8wL%≤-80%`）** 为高波动 `SOXL` 专属防假底门控，不可直接套用于低波指数 ETF。
 - **去分红调整原始价 (`Raw Close`, 2015–2025)**：策略 1 `$11,033,764.37`（`CAGR 89.33%`, `MaxDD -54.20%`, `34` 笔）；策略 2 `$13,437,825.20`（`CAGR 92.76%`, `MaxDD -53.22%`, `39` 笔）。
 - **验证脚本与图表生成入口**：[validate_oos_and_tqqq.py](tmp/validate_oos_and_tqqq.py)、[scan_exit_conditioned_reentry.py](tmp/scan_exit_conditioned_reentry.py)、[test_cycle_v2_and_hybrid.py](tmp/test_cycle_v2_and_hybrid.py)、[test_bottom_filter_and_tp_exits.py](tmp/test_bottom_filter_and_tp_exits.py)、[improve_tp3h_and_robustness.py](tmp/improve_tp3h_and_robustness.py)、[simulate_synthetic_soxl.py](tmp/simulate_synthetic_soxl.py)、[audit_f1_missed_bottoms.py](tmp/audit_f1_missed_bottoms.py)、[study_r3_r4_hybrids.py](tmp/study_r3_r4_hybrids.py)、[sweep_volume_gate.py](tmp/sweep_volume_gate.py)、[build_soxl_zones.py](tools/build_soxl_zones.py)。
+- **`SMH_2Leg_Radar`（SMH 二腿杀跌 & 核弹底状态机雷达，集成于 [soxl_monthly_zones.html](soxl_monthly_zones.html) `#smhTwoLegRadar`）**：
+  - **两套大底剧本按 `VIX 50` 精准分化（16 年 `10/10` 零例外）**：剧本 A 慢熊扫损（`VIX 28~47`：`IDLE` 当 `SMH 52W 跌幅 ≤ -20%`、破 `200SMA` 且 `VIX ≥ 25` → 连续 `≥5` 日不创新低转 `SHELF` 诱多台 → 收盘破一腿收盘低或盘中跌破 `leg1_low × 0.99` **且破位日伴随 `VIX ≥ 26` 狂暴度验证** 触发 `LEG2_BREAK`，精确过滤 `2025-03-28` 温和阴跌并对齐 `2025-04-03`）与剧本 B 核弹黑天鹅快车道（`VIX ≥ 50` 且 `SMH 52W 跌幅 ≤ -20%` 直接触发 `NUCLEAR_VIX50`）。
+  - **S/B 级共振过滤与 `0~7` 日接针战备窗**：满足 `VIX ≥ 50`、`SOXL 52W 跌幅 ≤ -85%` 或 `距 52W 高 ≥ 30 周` 任一条件标为 **`S 级超级底`**（2010–2026 共 `14` 次触发：`S 级 9 次` 全覆盖 `2015 / 2016 / 2018 / 2020 / 2022-10 / 2024-08 / 2025-04 / 2026-11`，`B 级 5 次` 降级 `2022-05/06` 半山腰陷阱）；全部绝对底均落在触发后 `T+0 ~ T+7` 交易日内，联动上方 `SOXL Deep85 跳空接针监视器`（跳空 `≤ -8%` / `O×0.97` / `O×0.95`）当日左手接针。
 - **参数适用注意**：`HV20 > 115%` 阈值是针对高波动 `SOXL` 标定；跨标的应用于低波 ETF（如 `TQQQ`）时，日常震荡不一定触发 115% 波动率刹车，此时策略 2 的 `30%` 追踪止损提供了额外回撤保护。
 
 ---

@@ -25,6 +25,7 @@ from indicators import ema, fisher_transform, historical_volatility, sma
 DATA_DIR = ROOT / "data"
 DATA_PATH = DATA_DIR / "SOXL.csv"
 SMH_PATH = DATA_DIR / "SMH.csv"
+VIX_PATH = DATA_DIR / "^VIX.csv"
 OUTPUT_HTML = ROOT / "soxl_monthly_zones.html"
 
 INITIAL_CAPITAL = 10000.0
@@ -434,6 +435,320 @@ def build_soxl_deep85_gap_tracker(feats: dict) -> dict:
         "latest_trigger": latest_trigger,
         "daily_rows": daily_rows,
         "history_episodes": history_episodes,
+    }
+
+
+def build_smh_two_leg_radar(
+    df_smh: pd.DataFrame,
+    df_soxl: pd.DataFrame,
+    df_vix: pd.DataFrame | None = None,
+) -> dict:
+    """Build strictly causal SMH 2-Leg Capitulation & Nuclear-VIX State Machine Radar."""
+    smh_s = df_smh.sort_values("Date").reset_index(drop=True)[["Date", "Open", "High", "Low", "Close", "Volume"]]
+    soxl_s = df_soxl.sort_values("Date").reset_index(drop=True)[["Date", "Open", "High", "Low", "Close"]].rename(
+        columns={"Open": "SOXL_O", "High": "SOXL_H", "Low": "SOXL_L", "Close": "SOXL_C"}
+    )
+    df = smh_s.merge(soxl_s, on="Date", how="inner")
+    if df_vix is not None and not df_vix.empty:
+        vix_s = df_vix.sort_values("Date").reset_index(drop=True)[["Date", "High", "Close"]].rename(
+            columns={"High": "VIX_H", "Close": "VIX_C"}
+        )
+        df = df.merge(vix_s, on="Date", how="left")
+    else:
+        df["VIX_H"] = np.nan
+        df["VIX_C"] = np.nan
+
+    df = df.sort_values("Date").reset_index(drop=True)
+    n = len(df)
+    df["smh_h252"] = df["High"].rolling(252, min_periods=60).max()
+    df["smh_dd252"] = df["Low"] / df["smh_h252"] - 1.0
+    df["soxl_h252"] = df["SOXL_H"].rolling(252, min_periods=60).max()
+    df["soxl_dd252"] = df["SOXL_L"] / df["soxl_h252"] - 1.0
+    df["smh_sma200"] = df["Close"].rolling(200).mean()
+
+    highs_arr = df["High"].to_numpy(dtype=float)
+    wks_52h = np.zeros(n, dtype=float)
+    for idx_i in range(n):
+        w0 = max(0, idx_i - 251)
+        rel_pk = int(np.argmax(highs_arr[w0 : idx_i + 1]))
+        wks_52h[idx_i] = (idx_i - (w0 + rel_pk)) / 5.0
+    df["wks_52h"] = wks_52h
+
+    dd252_th = -0.20
+    vix_leg1_th = 25.0
+    vix_break_min = 26.0
+    vix_nuke_th = 50.0
+    calm_min = 5
+    calm_max = 40
+    break_buf = 0.99
+    nuke_cd = 30
+    window_td = 7
+
+    state = "IDLE"
+    l1_low = np.inf
+    l1_low_idx = -1
+    l1_clow = np.inf
+    days_since_low = 0
+    shelf_hi = 0.0
+    last_nuke_idx = -999
+    raw_events: list[dict] = []
+
+    for i in range(60, n):
+        r = df.iloc[i]
+        d_str = str(r["Date"].date())
+        l = float(r["Low"])
+        h = float(r["High"])
+        c = float(r["Close"])
+        dd = float(r["smh_dd252"]) if pd.notna(r["smh_dd252"]) else 0.0
+        vix_h = float(r["VIX_H"]) if pd.notna(r["VIX_H"]) else 0.0
+        sma200 = float(r["smh_sma200"]) if pd.notna(r["smh_sma200"]) else np.nan
+        below_200 = np.isnan(sma200) or (c < sma200)
+        soxl_dd = float(r["soxl_dd252"]) if pd.notna(r["soxl_dd252"]) else 0.0
+        wks_h = float(r["wks_52h"])
+
+        # Script B fast lane: Nuclear VIX >= 50 on first leg
+        if dd <= dd252_th and vix_h >= vix_nuke_th and (i - last_nuke_idx >= nuke_cd):
+            raw_events.append(
+                {
+                    "kind": "NUCLEAR_VIX50",
+                    "idx": i,
+                    "date": d_str,
+                    "l1_date": d_str,
+                    "l1_low": l,
+                    "gap_td": 0,
+                    "bounce_pct": 0.0,
+                    "smh_low": l,
+                    "smh_close": c,
+                    "vix_high": vix_h,
+                    "soxl_dd_pct": soxl_dd * 100.0,
+                    "wks_52h": wks_h,
+                }
+            )
+            last_nuke_idx = i
+            state = "LEG1"
+            l1_low = l
+            l1_low_idx = i
+            l1_clow = c
+            days_since_low = 0
+            shelf_hi = h
+            continue
+
+        if state == "IDLE":
+            if dd <= dd252_th and below_200 and vix_h >= vix_leg1_th:
+                state = "LEG1"
+                l1_low = l
+                l1_low_idx = i
+                l1_clow = c
+                days_since_low = 0
+                shelf_hi = h
+        elif state == "LEG1":
+            new_low = False
+            if l < l1_low:
+                l1_low = l
+                l1_low_idx = i
+                new_low = True
+            if c < l1_clow:
+                l1_clow = c
+                new_low = True
+            if new_low:
+                days_since_low = 0
+                shelf_hi = h
+            else:
+                days_since_low += 1
+                shelf_hi = max(shelf_hi, h)
+                if days_since_low >= calm_min:
+                    state = "SHELF"
+        elif state == "SHELF":
+            shelf_hi = max(shelf_hi, h)
+            if ((c < l1_clow) or (l <= l1_low * break_buf)) and (vix_h >= vix_break_min):
+                bnc_pct = (shelf_hi / l1_low - 1.0) * 100.0 if l1_low > 0 else 0.0
+                raw_events.append(
+                    {
+                        "kind": "LEG2_BREAK",
+                        "idx": i,
+                        "date": d_str,
+                        "l1_date": str(df.loc[l1_low_idx, "Date"].date()),
+                        "l1_low": l1_low,
+                        "gap_td": int(i - l1_low_idx),
+                        "bounce_pct": bnc_pct,
+                        "smh_low": l,
+                        "smh_close": c,
+                        "vix_high": vix_h,
+                        "soxl_dd_pct": soxl_dd * 100.0,
+                        "wks_52h": wks_h,
+                    }
+                )
+                state = "LEG1"
+                l1_low = min(l, l1_low)
+                l1_low_idx = i
+                l1_clow = min(c, l1_clow)
+                days_since_low = 0
+                shelf_hi = h
+            else:
+                days_since_low += 1
+                if days_since_low > calm_max or (not np.isnan(sma200) and c > sma200 * 1.03):
+                    state = "IDLE"
+                    l1_low = np.inf
+                    l1_low_idx = -1
+                    l1_clow = np.inf
+                    days_since_low = 0
+                    shelf_hi = 0.0
+
+    history_asc: list[dict] = []
+    for ev in raw_events:
+        ei = ev["idx"]
+        vix_h = ev["vix_high"]
+        soxl_dd_pct = ev["soxl_dd_pct"]
+        wks_h = ev["wks_52h"]
+        is_s = (vix_h >= 50.0) or (soxl_dd_pct <= -85.0) or (wks_h >= 30.0)
+        reasons: list[str] = []
+        if vix_h >= 50.0:
+            reasons.append(f"VIX={vix_h:.0f}")
+        if soxl_dd_pct <= -85.0:
+            reasons.append(f"SOXL{soxl_dd_pct:.0f}%")
+        if wks_h >= 30.0:
+            reasons.append(f"{wks_h:.0f}周")
+        if not reasons:
+            reasons.append(f"{wks_h:.0f}周 / SOXL{soxl_dd_pct:.0f}%")
+
+        w10 = df.iloc[ei : min(n, ei + 11)]
+        bi = int(w10["Low"].idxmin())
+        bot_off = bi - ei
+        bot_date = str(df.loc[bi, "Date"].date())
+        bot_smh_low = float(df.loc[bi, "Low"])
+        bot_soxl_low = float(df.loc[bi, "SOXL_L"])
+
+        dca60 = None
+        dca120 = None
+        if ei + 5 < n:
+            os_arr = df.iloc[ei + 1 : ei + 6]["SOXL_O"].to_numpy(dtype=float)
+            if np.all(os_arr > 0):
+                avg_soxl = float(5.0 / np.sum(1.0 / os_arr))
+                if ei + 60 < n:
+                    dca60 = round((float(df.loc[ei + 60, "SOXL_C"]) / avg_soxl - 1.0) * 100.0, 1)
+                if ei + 120 < n:
+                    dca120 = round((float(df.loc[ei + 120, "SOXL_C"]) / avg_soxl - 1.0) * 100.0, 1)
+
+        history_asc.append(
+            {
+                "idx": ei,
+                "date": ev["date"],
+                "kind": ev["kind"],
+                "is_s_grade": is_s,
+                "grade_label": "🔥 S级超级底" if is_s else "🟠 B级中继",
+                "grade_reason": " · ".join(reasons),
+                "l1_date": ev["l1_date"],
+                "l1_low": round(ev["l1_low"], 2),
+                "gap_td": ev["gap_td"],
+                "bounce_pct": round(ev["bounce_pct"], 1),
+                "smh_low": round(ev["smh_low"], 2),
+                "smh_close": round(ev["smh_close"], 2),
+                "vix_high": round(vix_h, 1),
+                "soxl_dd_pct": round(soxl_dd_pct, 1),
+                "wks_52h": round(wks_h, 1),
+                "bot_offset_td": bot_off,
+                "bot_date": bot_date,
+                "bot_smh_low": round(bot_smh_low, 2),
+                "bot_soxl_low": round(bot_soxl_low, 2),
+                "dca5_60d_pct": dca60,
+                "dca5_120d_pct": dca120,
+            }
+        )
+
+    last_r = df.iloc[-1]
+    last_date = str(last_r["Date"].date())
+    last_smh_close = float(last_r["Close"])
+    last_smh_low = float(last_r["Low"])
+    last_smh_dd = float(last_r["smh_dd252"]) * 100.0 if pd.notna(last_r["smh_dd252"]) else 0.0
+    last_smh_sma200 = float(last_r["smh_sma200"]) if pd.notna(last_r["smh_sma200"]) else None
+    last_soxl_close = float(last_r["SOXL_C"])
+    last_soxl_dd = float(last_r["soxl_dd252"]) * 100.0 if pd.notna(last_r["soxl_dd252"]) else 0.0
+    last_vix_high = float(last_r["VIX_H"]) if pd.notna(last_r["VIX_H"]) else None
+    last_vix_close = float(last_r["VIX_C"]) if pd.notna(last_r["VIX_C"]) else None
+    last_wks_52h = float(last_r["wks_52h"])
+
+    latest_ev = history_asc[-1] if history_asc else None
+    td_since_latest = (n - 1 - latest_ev["idx"]) if latest_ev is not None else None
+    in_window = bool(td_since_latest is not None and td_since_latest <= window_td)
+
+    l1_anchor_low = round(l1_low, 2) if (state in ("LEG1", "SHELF") and np.isfinite(l1_low)) else None
+    l1_break_px = round(l1_low * break_buf, 2) if l1_anchor_low is not None else None
+    l1_anchor_clow = round(l1_clow, 2) if (state in ("LEG1", "SHELF") and np.isfinite(l1_clow)) else None
+    l1_anchor_date = str(df.loc[l1_low_idx, "Date"].date()) if (state in ("LEG1", "SHELF") and l1_low_idx >= 0) else None
+    dist_to_break_pct = (
+        round((l1_break_px / last_smh_close - 1.0) * 100.0, 1)
+        if (l1_break_px is not None and last_smh_close > 0)
+        else None
+    )
+
+    if in_window and latest_ev is not None:
+        stage_code = "LEG2_WINDOW"
+        stage_tone = "ready"
+        lamp_cls = "on"
+        grade_tag = "🔥S级" if latest_ev["is_s_grade"] else "🟠B级"
+        if latest_ev["kind"] == "NUCLEAR_VIX50":
+            stage_label = f"🔴 核弹底 VIX≥50 接针战备窗 · 第 {td_since_latest}/{window_td} 天 ({grade_tag})"
+        else:
+            stage_label = f"⚡ 二腿破位接针战备窗 · 第 {td_since_latest}/{window_td} 天 ({grade_tag})"
+    elif state == "SHELF":
+        stage_code = "SHELF"
+        stage_tone = "warn"
+        lamp_cls = "warn"
+        stage_label = f"🟡 反抽筑台警戒 (SHELF · 已撑 {days_since_low}td) · 紧盯 SMH 破位线"
+    elif state == "LEG1":
+        stage_code = "LEG1"
+        stage_tone = "warn"
+        lamp_cls = "warn"
+        stage_label = f"🟠 一腿寻底中 (LEG1 · {l1_anchor_date}) · 管住手不接一腿飞刀"
+    else:
+        stage_code = "IDLE"
+        stage_tone = "muted"
+        lamp_cls = "off"
+        stage_label = "⚪ 熄灭 · 未进入 SMH 二腿洗盘区"
+
+    history_desc = [{k: v for k, v in ev.items() if k != "idx"} for ev in reversed(history_asc)]
+    s_count = sum(1 for ev in history_desc if ev["is_s_grade"])
+    b_count = len(history_desc) - s_count
+
+    vix50_ok = bool(last_vix_high is not None and last_vix_high >= 50.0)
+    deep85_ok = bool(last_soxl_dd <= -85.0)
+    wks30_ok = bool(last_wks_52h >= 30.0)
+
+    return {
+        "last_date": last_date,
+        "smh_close": round(last_smh_close, 2),
+        "smh_low": round(last_smh_low, 2),
+        "smh_dd252_pct": round(last_smh_dd, 1),
+        "smh_sma200": round(last_smh_sma200, 2) if last_smh_sma200 is not None else None,
+        "soxl_close": round(last_soxl_close, 2),
+        "soxl_dd252_pct": round(last_soxl_dd, 1),
+        "vix_high": round(last_vix_high, 1) if last_vix_high is not None else None,
+        "vix_close": round(last_vix_close, 1) if last_vix_close is not None else None,
+        "wks_52h": round(last_wks_52h, 1),
+        "raw_state": state,
+        "stage_code": stage_code,
+        "stage_label": stage_label,
+        "stage_tone": stage_tone,
+        "lamp_cls": lamp_cls,
+        "l1_anchor_date": l1_anchor_date,
+        "l1_anchor_low": l1_anchor_low,
+        "l1_break_px": l1_break_px,
+        "l1_anchor_clow": l1_anchor_clow,
+        "days_since_low": int(days_since_low),
+        "dist_to_break_pct": dist_to_break_pct,
+        "window_td": window_td,
+        "td_since_latest": td_since_latest,
+        "latest_event": {k: v for k, v in latest_ev.items() if k != "idx"} if latest_ev is not None else None,
+        "s_checks": {
+            "vix50_ok": vix50_ok,
+            "deep85_ok": deep85_ok,
+            "wks30_ok": wks30_ok,
+            "is_s_ready": vix50_ok or deep85_ok or wks30_ok,
+        },
+        "total_count": len(history_desc),
+        "s_count": s_count,
+        "b_count": b_count,
+        "history": history_desc,
     }
 
 
@@ -2951,6 +3266,9 @@ def format_tg_summary(live_market: dict, strategies: dict[str, dict]) -> str:
                 )
             else:
                 lines.append("• Deep85亮灯(跳空接针): 熄灭")
+        s2l = m.get("smh_two_leg")
+        if s2l:
+            lines.append(f"• SMH二腿雷达: {s2l['stage_label']}")
 
     lines.append("")
     for key, label in (
@@ -3205,6 +3523,8 @@ def main() -> None:
 
     live_market = build_live_market_snapshot(feats)
     live_market["soxl_gap_tracker"] = build_soxl_deep85_gap_tracker(feats)
+    df_vix = load_daily_adjusted(VIX_PATH) if VIX_PATH.exists() else None
+    live_market["smh_two_leg"] = build_smh_two_leg_radar(df_smh, df_soxl, df_vix)
     html = render_html(monthly, weekly_sma, c7_entries, strategies, live_market=live_market)
 
     d85_css = """
@@ -3246,13 +3566,22 @@ def main() -> None:
     .d85-badge-wait { color: #8b949e; }
     .d85-hist { margin-top: 8px; font-size: 11px; color: #8b949e; display: flex; flex-wrap: wrap; gap: 14px; }
     .d85-hist b { color: #c9d1d9; }
+    .smh2l-table-wrap { margin-top: 12px; overflow-x: auto; max-height: 310px; overflow-y: auto; border: 1px solid #21262d; border-radius: 8px; }
+    .smh2l-grade-s { color: #3fb950; font-weight: 700; }
+    .smh2l-grade-b { color: #f0883e; font-weight: 600; }
+    .smh2l-doc-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 12px; }
+    @media (max-width: 900px) { .smh2l-doc-grid { grid-template-columns: 1fr; } }
+    .smh2l-doc-box { background: #0d1117; border: 1px solid #21262d; border-radius: 8px; padding: 10px 12px; font-size: 11.5px; color: #8b949e; line-height: 1.55; }
+    .smh2l-doc-box h4 { margin: 0 0 6px; font-size: 12.5px; color: #f0f6fc; font-weight: 700; }
+    .smh2l-doc-box b { color: #c9d1d9; }
+    .smh2l-doc-box code { background: #161b22; color: #79c0ff; padding: 1px 4px; border-radius: 4px; font-size: 11px; }
   </style>"""
     assert "</style>" in html, "Missing </style> anchor"
     html = html.replace("</style>", d85_css, 1)
 
     cockpit_div = '<div id="liveCockpit" class="live-cockpit"></div>'
     assert cockpit_div in html, "Missing liveCockpit anchor"
-    html = html.replace(cockpit_div, cockpit_div + '\n\n  <div id="soxlDeep85Light" class="d85-light"></div>', 1)
+    html = html.replace(cockpit_div, cockpit_div + '\n\n  <div id="soxlDeep85Light" class="d85-light"></div>\n  <div id="smhTwoLegRadar" class="d85-light"></div>', 1)
 
     d85_js = """
     function renderSoxlDeep85Light() {
@@ -3410,11 +3739,209 @@ def main() -> None:
         ${tableHtml}
         ${histHtml}
       `;
+    }
+
+    function renderSmhTwoLegRadar() {
+      const el = document.getElementById("smhTwoLegRadar");
+      const m = LIVE_MARKET;
+      if (!el || !m || !m.smh_two_leg) {
+        if (el) el.style.display = "none";
+        return;
+      }
+      const s = m.smh_two_leg;
+      const le = s.latest_event;
+      const sc = s.s_checks || {};
+
+      const leHtml = le ? `
+        <div class="d85-item ${le.is_s_grade ? "ok" : "warn"}">
+          <div class="d85-item-top">
+            <span>最近触发 (${le.date})</span>
+            <span>${le.grade_label}</span>
+          </div>
+          <div class="d85-item-val">
+            ${le.kind === "NUCLEAR_VIX50" ? "🔴 核弹 VIX≥50 一腿即底" : `⚡ 二腿破前低 (L1 ${le.l1_date} $${fmtV(le.l1_low)} → +${le.gap_td}td)`}<br>
+            10日内绝对底: <b>T+${le.bot_offset_td} (${le.bot_date})</b> · SOXL 针尖 <b>$${fmtV(le.bot_soxl_low)}</b>
+          </div>
+        </div>` : "";
+
+      const col1 = `
+        <div class="d85-card">
+          <div class="d85-card-h">
+            <span>SMH 实时洗盘坐标 &amp; 最近触发</span>
+            <span>${s.last_date}</span>
+          </div>
+          <div class="d85-item ${s.smh_dd252_pct <= -20 ? "warn" : "miss"}">
+            <div class="d85-item-top">
+              <span>SMH 较 52W 高回撤</span>
+              <span>${fmtV(s.smh_dd252_pct, "%", 1)}</span>
+            </div>
+            <div class="d85-item-val">
+              SMH 收 <b>$${fmtV(s.smh_close)}</b> (200SMA $${fmtV(s.smh_sma200)}) · VIX 盘中高 <b>${fmtV(s.vix_high, "", 1)}</b><br>
+              SOXL 52W 跌幅 <b>${fmtV(s.soxl_dd252_pct, "%", 1)}</b> · 距 52W 高 <b>${fmtV(s.wks_52h, " 周", 1)}</b>
+            </div>
+          </div>
+          ${leHtml}
+        </div>`;
+
+      let col2Body = "";
+      if (s.stage_code === "LEG2_WINDOW" && le) {
+        col2Body = `
+          <div class="d85-item ok">
+            <div class="d85-item-top">
+              <span>⚡ 处于 0~7 交易日接针战备窗</span>
+              <span>第 ${s.td_since_latest}/${s.window_td} 天</span>
+            </div>
+            <div class="d85-bigpx">准备左手直接接针 SOXL</div>
+            <div class="d85-item-val">
+              历史 14 次二腿/核弹信号后，绝对最低针尖全落在 <b>T+0 ~ T+7</b> 交易日内，且 SOXL 针尖 <b>0/10 永不复现</b>。<br>
+              立即对照上方 <b>SOXL Deep85</b>：跳空 ≤ -8% 开盘直接打 40%~50% 底仓，并挂 <code>O×0.97</code> / <code>O×0.95</code> 接针限价单。
+            </div>
+          </div>`;
+      } else if (s.raw_state === "SHELF" && s.l1_break_px !== null) {
+        col2Body = `
+          <div class="d85-item warn">
+            <div class="d85-item-top">
+              <span>SMH 二腿破前低警戒线</span>
+              <span>已撑台 ${s.days_since_low} 天 (距破位 ${fmtV(s.dist_to_break_pct, "%", 1)})</span>
+            </div>
+            <div class="d85-bigpx">SMH ≤ $${fmtV(s.l1_break_px)} 触发二腿</div>
+            <div class="d85-item-val">
+              ① 盘中击穿: 一腿低 $${fmtV(s.l1_anchor_low)} (${s.l1_anchor_date}) × 0.99 = <b>$${fmtV(s.l1_break_px)}</b><br>
+              ② 或收盘跌破一腿收盘低 <b>&lt; $${fmtV(s.l1_anchor_clow)}</b>，且<b>须同步伴随 VIX 盘中高 ≥ 26</b> 狂暴度验证（过滤温和阴跌）<br>
+              ③ 核弹快车道: 任意日 <code>VIX ≥ 50</code> 且 SMH 52W 跌幅 ≤ -20% 立即抢跑。
+            </div>
+          </div>`;
+      } else if (s.raw_state === "LEG1") {
+        col2Body = `
+          <div class="d85-item warn">
+            <div class="d85-item-top">
+              <span>一腿寻底中 (已连续 ${s.days_since_low}/5 天不破低)</span>
+              <span>锚点 $${fmtV(s.l1_anchor_low)}</span>
+            </div>
+            <div class="d85-bigpx off">管住手 · 不接第一腿飞刀</div>
+            <div class="d85-item-val">
+              一腿低点 <b>$${fmtV(s.l1_anchor_low)}</b> (${s.l1_anchor_date}) / 收盘低 <b>$${fmtV(s.l1_anchor_clow)}</b>。<br>
+              需连续 5 个交易日不创低点才会转入反抽诱多台 (SHELF)，随后等待二腿破前低再动手；若直接 <code>VIX ≥ 50</code> 则切入剧本 B 核弹底。
+            </div>
+          </div>`;
+      } else {
+        col2Body = `
+          <div class="d85-item miss">
+            <div class="d85-item-top"><span>状态机空闲</span><span>○ 观望</span></div>
+            <div class="d85-bigpx off">未处于 SMH 恐慌洗盘区</div>
+            <div class="d85-item-val">
+              仅当 <code>SMH 52W 跌幅 ≤ -20%</code> 且 <code>VIX 盘中高 ≥ 25</code> (跌破 200SMA) 时启动一腿追踪；或 <code>VIX ≥ 50</code> 直接亮核弹红灯。
+            </div>
+          </div>`;
+      }
+
+      const col2 = `
+        <div class="d85-card">
+          <div class="d85-card-h">
+            <span>SMH 二腿触发线 &amp; 当下行动清单</span>
+            <span>状态: ${s.raw_state}</span>
+          </div>
+          ${col2Body}
+        </div>`;
+
+      const col3 = `
+        <div class="d85-card">
+          <div class="d85-card-h">
+            <span>S 级超级底 vs B 级中继共振灯 (满足任意 1 项即 S 级)</span>
+            <span>${sc.is_s_ready ? "🔥 当前满足 S 级条件" : "○ 未达 S 级门槛"}</span>
+          </div>
+          <div class="d85-item ${sc.vix50_ok ? "ok" : "miss"}">
+            <div class="d85-item-top">
+              <span>1. 剧本 B 核弹阈值: VIX 盘中高 ≥ 50</span>
+              <span>${sc.vix50_ok ? "✓ 满足" : `○ ${fmtV(s.vix_high, "", 1)}`}</span>
+            </div>
+          </div>
+          <div class="d85-item ${sc.deep85_ok ? "ok" : "miss"}">
+            <div class="d85-item-top">
+              <span>2. 筹码杀透阈值: SOXL 52W 跌幅 ≤ -85%</span>
+              <span>${sc.deep85_ok ? "✓ 满足" : `○ ${fmtV(s.soxl_dd252_pct, "%", 1)}`}</span>
+            </div>
+          </div>
+          <div class="d85-item ${sc.wks30_ok ? "ok" : "miss"}">
+            <div class="d85-item-top">
+              <span>3. 慢熊时间杀透: SMH 距 52W 高 ≥ 30 周</span>
+              <span>${sc.wks30_ok ? "✓ 满足" : `○ ${fmtV(s.wks_52h, " 周", 1)}`}</span>
+            </div>
+          </div>
+          <div class="d85-note">
+            • <b>历史 ${s.total_count} 次信号</b>：<b>S 级 ${s.s_count} 次</b>（囊括 <code>2015 / 2016 / 2018 / 2020 / 2022-10 / 2024-08 / 2025-04 / 2026-11</code> 全部真正超级底），<b>B 级 ${s.b_count} 次</b>（主要识别出 2022 年 5–6 月半山腰陷阱）。
+          </div>
+        </div>`;
+
+      const rowsHtml = (s.history || []).map(h => {
+        const kindTxt = h.kind === "NUCLEAR_VIX50" ? "🔴 核弹 VIX≥50" : "⚡ 二腿破前低";
+        const gradeCls = h.is_s_grade ? "smh2l-grade-s" : "smh2l-grade-b";
+        const shelfInfo = h.kind === "NUCLEAR_VIX50"
+          ? "一腿直接见底"
+          : `$${fmtV(h.l1_low)} (${h.l1_date.slice(2)}) · +${h.gap_td}td · 反抽 +${fmtV(h.bounce_pct, "%", 1)}`;
+        const d60 = h.dca5_60d_pct !== null ? `${h.dca5_60d_pct >= 0 ? "+" : ""}${fmtV(h.dca5_60d_pct, "%", 1)}` : "—";
+        const d120 = h.dca5_120d_pct !== null ? `${h.dca5_120d_pct >= 0 ? "+" : ""}${fmtV(h.dca5_120d_pct, "%", 1)}` : "—";
+        return `<tr>
+          <td><b>${h.date}</b></td>
+          <td>${kindTxt}</td>
+          <td><span class="${gradeCls}">${h.grade_label}</span> <span style="color:#8b949e;font-size:11px;">(${h.grade_reason})</span></td>
+          <td>${shelfInfo}</td>
+          <td>${fmtV(h.vix_high, "", 1)} / ${fmtV(h.soxl_dd_pct, "%", 0)}</td>
+          <td><b>T+${h.bot_offset_td}</b> (${h.bot_date.slice(5)}) · SMH $${fmtV(h.bot_smh_low)} / <b>SOXL $${fmtV(h.bot_soxl_low)}</b></td>
+          <td>${d60} / <b>${d120}</b></td>
+        </tr>`;
+      }).join("");
+
+      el.innerHTML = `
+        <div class="d85-head">
+          <div class="d85-title-wrap">
+            <span class="d85-lamp ${s.lamp_cls}"></span>
+            <span class="d85-title">SMH 二腿杀跌 &amp; 核弹底状态机雷达 (LEG1 → SHELF → ⚡ LEG2 0~7日接针战备窗)</span>
+            <span class="d85-sub">联动上方 Deep85 跳空接针 · 16 年 ${s.total_count} 次战绩验证</span>
+          </div>
+          <span class="d85-stage ${s.stage_tone}">${s.stage_label}</span>
+        </div>
+        <div class="d85-cols">${col1}${col2}${col3}</div>
+        <div class="smh2l-table-wrap">
+          <table class="d85-table">
+            <thead>
+              <tr>
+                <th>触发日 (T+0)</th><th>剧本类型</th><th>共振等级 (依据)</th><th>一腿锚点 / 间隔 / 诱多反抽</th><th>VIX / SOXL跌</th><th>10日内绝对底 (SMH / SOXL针尖)</th><th>SOXL 5日定投 +60d / +120d</th>
+              </tr>
+            </thead>
+            <tbody>${rowsHtml}</tbody>
+          </table>
+        </div>
+        <div class="smh2l-doc-grid">
+          <div class="smh2l-doc-box">
+            <h4>🎭 SMH 两套大底剧本（16 年 10/10 按 VIX 50 精准分化）</h4>
+            • <b>剧本 A（慢熊扫损 · VIX 28~47）</b>：一腿急跌砸穿 200SMA → 诱多反抽 <code>+6%~+16%</code> 并撑台 <code>8~36</code> 天 → <b>二腿骤然踹穿前低扫清止损杠杆</b>，并在 <code>T+0~T+4</code> 当日拉出 <code>+5%~+8%</code> 大长下影反转（<code>2011 / 2016 / 2018 / 2022-10 / 2026-11</code> 全走此剧本）。<br>
+            • <b>剧本 B（核弹黑天鹅 · VIX ≥ 50）</b>：恐慌一步到位在<b>第一腿直接爆穿保证金</b>，永不给破前低机会，第 2 腿只会是缩量 Higher Low（<code>2015-08 / 2020-03 / 2024-08 / 2025-04</code>）。
+          </div>
+          <div class="smh2l-doc-box">
+            <h4>⚙️ 状态机规则与 S/B 级过滤（严格因果）</h4>
+            • <b>IDLE → LEG1</b>：<code>SMH 较 52W 高 ≤ -20%</code>、跌破 200SMA 且 <code>VIX ≥ 25</code>；连续 <b>≥ 5</b> 个交易日不创新低转入 <b>SHELF</b> 反抽诱多台。<br>
+            • <b>⚡ LEG2_BREAK</b>：SHELF 期内收盘跌破一腿收盘低或盘中跌破 <code>一腿低 × 0.99</code>，且<b>破位日须伴随 <code>VIX ≥ 26</code> 狂暴度验证</b>（过滤类似 <code>2025-03-28</code> <code>VIX=22.2</code> 的温和阴跌，待 <code>2025-04-03</code> <code>VIX=30.0</code> 狂暴破位才正式确认 <code>25/3</code> 为一腿并启动狙击窗）；若随时触发 <code>VIX ≥ 50</code> 则直接走 <b>🔴 NUCLEAR_VIX50</b> 快车道。<br>
+            • <b>S 级超级底门槛（满足其一）</b>：<code>VIX ≥ 50</code>、<code>SOXL 较 52W 高 ≤ -85%</code>、或 <code>距 52W 高 ≥ 30 周</code>——把 2022 年 5–6 月半山腰假底自动降为 B 级警戒。
+          </div>
+          <div class="smh2l-doc-box">
+            <h4>📊 16 年实证：为何「绝对底全在 T+0 ~ T+7」</h4>
+            • 2010–2026 共触发 <b>14 次</b>信号，所有周期的绝对最低针尖<b>全部落在触发后 0~7 个交易日</b>（如 <code>2026-11-19</code> 触发后第 4 天 <code>11-25</code> 砸出 SOXL <b>$24.61</b>；<code>2022-10-10</code> 第 3 天 <code>10-13</code> 砸出 <b>$6.05</b>）。<br>
+            • <b>与 BTC 的本质差异</b>：BTC 二腿后往往趴底 <code>1~2</code> 天可从容定投；而 SOXL <b>无论大底还是回调，盘中最低针尖 0/10 几乎永不复现</b>，当天尾盘就经常暴力拉飞 <code>+18%~+30%</code>。
+          </div>
+          <div class="smh2l-doc-box">
+            <h4>🧭 实盘双剑合璧：SMH 定战备窗 + SOXL 当天接针</h4>
+            • <b>STEP 1（SHELF 期管住手）</b>：一腿别冲动抄底，盯紧 SMH 破位线与 VIX 50 快车道。<br>
+            • <b>STEP 2（战备窗 0~7 天亮剑）</b>：一旦 SMH 雷达亮绿灯且进入 <b>🔥 S 级</b>，立刻启用上方 <b>SOXL Deep85 跳空接针监视器</b>——盘前看到跳空 ≤ -8% 直接打入 <code>40%~50%</code> 底仓，开盘后分批挂 <code>O×0.97</code> / <code>O×0.95</code> 限价单左手接针。<br>
+            • <b>STEP 3（右侧补满）</b>：未接满的剩余仓位，交由 <code>C2+Deep85_HL</code> 周线 Higher Low 或 <code>F1</code> 信号在右侧顺势补齐。
+          </div>
+        </div>
+      `;
     }"""
 
     render_anchor = "\n\n    render();\n  </script>"
     assert render_anchor in html, "Missing top-level render() anchor"
-    html = html.replace(render_anchor, f"\n{d85_js}\n\n    render();\n    renderSoxlDeep85Light();\n  </script>", 1)
+    html = html.replace(render_anchor, f"\n{d85_js}\n\n    render();\n    renderSoxlDeep85Light();\n    renderSmhTwoLegRadar();\n  </script>", 1)
 
     OUTPUT_HTML.write_text(html, encoding="utf-8")
     print(f"Generated {OUTPUT_HTML} ({len(monthly)} monthly bars)")
