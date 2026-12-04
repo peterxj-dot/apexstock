@@ -69,8 +69,10 @@ def download_ticker_incremental(
             existing_df = existing_df.dropna(subset=["Open", "High", "Low", "Close"])
             last_date_str = existing_df["Date"].max()
             last_date = datetime.strptime(last_date_str, "%Y-%m-%d").date()
-            # Re-fetch from the last recorded date so any partial intraday bar is refreshed.
-            fetch_start = last_date.strftime("%Y-%m-%d")
+            # Re-fetch a 7-day overlap so partial intraday and UTC-boundary bars (e.g. BTC-USD) are overwritten with finalized OHLCV.
+            min_start = datetime.strptime(start_date, "%Y-%m-%d").date()
+            overlap_start = max(min_start, last_date - timedelta(days=7))
+            fetch_start = overlap_start.strftime("%Y-%m-%d")
             if last_date > date.today():
                 print(f"[{ticker}] Already up to date (latest: {last_date_str}).")
                 return

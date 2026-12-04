@@ -1,0 +1,182 @@
+{
+  "fetched_utc": "2026-12-04 09:17 UTC",
+  "hyperliquid": {
+    "ok": true,
+    "meta": {
+      "markPx": 51048.0,
+      "oraclePx": 51068.0,
+      "funding_ann_pct": 9.59,
+      "openInterest_btc": 46765.9,
+      "openInterest_usd": 2387306281.0,
+      "dayNtlVlm": 15755535206.0
+    },
+    "l2_depth": {
+      "pm_0.5%": {
+        "bid_usd": 5033850.4,
+        "ask_usd": 1988607.5,
+        "bid_orders": 123,
+        "ask_orders": 105,
+        "imbalance_pct": 43.36
+      },
+      "pm_1.0%": {
+        "bid_usd": 5033850.4,
+        "ask_usd": 1988607.5,
+        "bid_orders": 123,
+        "ask_orders": 105,
+        "imbalance_pct": 43.36
+      },
+      "pm_2.0%": {
+        "bid_usd": 5033850.4,
+        "ask_usd": 1988607.5,
+        "bid_orders": 123,
+        "ask_orders": 105,
+        "imbalance_pct": 43.36
+      }
+    },
+    "hlp": {
+      "net_btc": 0.0197,
+      "net_usd": 1003.0,
+      "unrealized_pnl": 3.0
+    },
+    "whales_queried": 50,
+    "whale_positions": [
+      {
+        "addr": "0xecb63caa...",
+        "side": "SHORT",
+        "notional_usd": 17513442.0,
+        "entryPx": 50938.5,
+        "leverage": 20.0,
+        "unrealizedPnl": -38922.0,
+        "liquidationPx": 129734.9
+      },
+      {
+        "addr": "0x484bc160...",
+        "side": "SHORT",
+        "notional_usd": 730557.0,
+        "entryPx": 76875.0,
+        "leverage": 5.0,
+        "unrealizedPnl": 369528.0,
+        "liquidationPx": 113989.4
+      },
+      {
+        "addr": "0x856c3503...",
+        "side": "SHORT",
+        "notional_usd": 944638.0,
+        "entryPx": 66490.6,
+        "leverage": 20.0,
+        "unrealizedPnl": 285668.0,
+        "liquidationPx": 120442.6
+      },
+      {
+        "addr": "0x45d26f28...",
+        "side": "SHORT",
+        "notional_usd": 22258672.0,
+        "entryPx": 77001.5,
+        "leverage": 20.0,
+        "unrealizedPnl": 11314024.0,
+        "liquidationPx": 139617.1
+      },
+      {
+        "addr": "0xfc667adb...",
+        "side": "SHORT",
+        "notional_usd": 15499594.0,
+        "entryPx": 53309.4,
+        "leverage": 20.0,
+        "unrealizedPnl": 685363.0,
+        "liquidationPx": 166104.6
+      },
+      {
+        "addr": "0x7fdafde5...",
+        "side": "SHORT",
+        "notional_usd": 62117087.0,
+        "entryPx": 53721.4,
+        "leverage": 30.0,
+        "unrealizedPnl": 3247992.0,
+        "liquidationPx": 73406.9
+      },
+      {
+        "addr": "0xf5d81a13...",
+        "side": "SHORT",
+        "notional_usd": 50220.0,
+        "entryPx": 51041.3,
+        "leverage": 3.0,
+        "unrealizedPnl": -11.0,
+        "liquidationPx": 344512.7
+      },
+      {
+        "addr": "0x64b766b0...",
+        "side": "LONG",
+        "notional_usd": 67578262.0,
+        "entryPx": 52833.0,
+        "leverage": 39.0,
+        "unrealizedPnl": -2357580.0,
+        "liquidationPx": 15988.0
+      },
+      {
+        "addr": "0xdf954bbe...",
+        "side": "SHORT",
+        "notional_usd": 31866619.0,
+        "entryPx": 71132.0,
+        "leverage": 40.0,
+        "unrealizedPnl": 12533976.0,
+        "liquidationPx": 120724.9
+      },
+      {
+        "addr": "0xfc27136e...",
+        "side": "SHORT",
+        "notional_usd": 44279646.0,
+        "entryPx": 57518.6,
+        "leverage": 25.0,
+        "unrealizedPnl": 5608849.0,
+        "liquidationPx": 72565.4
+      }
+    ]
+  },
+  "coinbase": {
+    "ok": true,
+    "price": 51000.85,
+    "l2_depth": {
+      "pm_0.5%": {
+        "bid_usd": 3038351.9,
+        "ask_usd": 2993830.7,
+        "bid_orders": 245,
+        "ask_orders": 198,
+        "imbalance_pct": 0.74
+      },
+      "pm_1.0%": {
+        "bid_usd": 3435397.0,
+        "ask_usd": 3175971.6,
+        "bid_orders": 289,
+        "ask_orders": 225,
+        "imbalance_pct": 3.92
+      },
+      "pm_2.0%": {
+        "bid_usd": 25543490.3,
+        "ask_usd": 4248763.0,
+        "bid_orders": 4985,
+        "ask_orders": 315,
+        "imbalance_pct": 71.48
+      }
+    }
+  },
+  "offshore": {
+    "okx": {
+      "swap_px": 51076.9,
+      "funding_ann_pct": 4.59,
+      "oi_btc": 37768.8,
+      "top_ls_ratio": 2.55
+    },
+    "bybit": {
+      "swap_px": 51060.9,
+      "oi_btc": 74304.4,
+      "funding_ann_pct": 6.57,
+      "ls_ratio": 3.22
+    },
+    "binance": {
+      "mark_px": 51074.78024716,
+      "funding_ann_pct": 1.92,
+      "top_pos_ls_ratio": 1.99,
+      "global_ls_ratio": 4.38
+    }
+  }
+}

@@ -2,9 +2,9 @@
 
 ## 1. 项目目录结构与核心约定
 
-- `data/`：本地日线 CSV 数据（`QQQ.csv`、`TQQQ.csv`、`SMH.csv`、`SOXL.csv`、`TECL.csv`、`VGT.csv`、`MSTR.csv` 2010 年起；`BTC-USD.csv` 2014-09-17 起；风险波动率与汇率 `^VIX.csv`、`^VIX3M.csv`、`^VXN.csv`、`^MOVE.csv`、`HYG.csv`、`LQD.csv`、`USDJPY=X.csv`、`DX-Y.NYB.csv`；宏观 FRED `FRED_WALCL.csv`、`FRED_WTREGEN.csv`、`FRED_RRPONTSYD.csv`、`FRED_M2SL.csv`、`FRED_DFII10.csv`、`FRED_BAA10Y.csv`、`FRED_DGS2.csv`、`FRED_DFF.csv`、`FRED_T10YIE.csv`、`FRED_WLCFLPCL.csv`），由 `tools/download_data.py` 与 `tools/daily_btc_update.sh` 增量维护，自动过滤含空值的不完整交易日。
+- `data/`：本地日线 CSV 数据（`QQQ.csv`、`TQQQ.csv`、`SMH.csv`、`SOXL.csv`、`TECL.csv`、`VGT.csv`、`MSTR.csv` 2010 年起；`BTC-USD.csv` 2014-09-17 起；风险波动率与汇率 `^VIX.csv`、`^VIX3M.csv`、`^VXN.csv`、`^MOVE.csv`、`HYG.csv`、`LQD.csv`、`USDJPY=X.csv`、`DX-Y.NYB.csv`；宏观 FRED `FRED_WALCL.csv`、`FRED_WTREGEN.csv`、`FRED_RRPONTSYD.csv`、`FRED_M2SL.csv`、`FRED_DFII10.csv`、`FRED_BAA10Y.csv`、`FRED_DGS2.csv`、`FRED_DFF.csv`、`FRED_T10YIE.csv`、`FRED_WLCFLPCL.csv`），由 `tools/download_data.py` 与 `tools/daily_btc_update.sh` 增量维护（采用 `last_date - 7天` 滑动回溯覆盖，自动修正盘中残缺与跨 UTC 日线快照并过滤空值行）。
 - `indicators/`：技术指标包（`sma`、`ema`、`macd`、`bollinger_bands`、`rsi`、`fisher_transform`、`atr`、`historical_volatility`）。
-- `tools/`：数据下载、可视化生成与自动更新脚本（`build_chart.py` -> `chart.html`；`build_soxl_zones.py` -> `soxl_monthly_zones.html`；`build_tqqq_zones.py` -> `tqqq_monthly_zones.html`；`build_tecl_zones.py` -> `tecl_monthly_zones.html`；`build_vgt_margin_compare.py` -> `vgt_margin_comparison.html`；`build_btc_zones.py` -> `btc_monthly_zones.html`；`build_mstr_zones.py` -> `mstr_monthly_zones.html`；`build_macro_cycle.py` -> `macro_cycle.html`；`build_chip_structure.py` -> `chip_structure.html`；`build_risk_radar.py` -> `risk_radar.html`；`build_panic_bottom_radar.py` -> `panic_bottom_radar.html`；`build_dashboard.py` -> `dashboard.html`；`news_sentinel.py` 30分钟新闻异动哨兵；`check_us23x5_data.py` 美股 23/5 日线格式巡检；`weekly_update.sh` 美股周更；`daily_btc_update.sh` + `com.apexstock.daily_btc_update.plist` 全量美股/BTC/MSTR/宏观 FRED 日更与全页面重建）。
+- `tools/`：数据下载、可视化生成与自动更新脚本（`build_chart.py` -> `chart.html`；`build_soxl_zones.py` -> `soxl_monthly_zones.html`；`build_tqqq_zones.py` -> `tqqq_monthly_zones.html`；`build_tecl_zones.py` -> `tecl_monthly_zones.html`；`build_vgt_margin_compare.py` -> `vgt_margin_comparison.html`；`build_btc_zones.py` -> `btc_monthly_zones.html`；`build_btc_valuation.py` -> `btc_valuation_band.html`；`build_mstr_zones.py` -> `mstr_monthly_zones.html`；`build_mstr_micro.py` -> `mstr_micro_bands.html`；`build_macro_cycle.py` -> `macro_cycle.html`；`build_chip_structure.py` -> `chip_structure.html`；`build_risk_radar.py` -> `risk_radar.html`；`build_panic_bottom_radar.py` -> `panic_bottom_radar.html`；`build_dashboard.py` -> `dashboard.html`；`news_sentinel.py` 30分钟新闻异动哨兵；`check_us23x5_data.py` 美股 23/5 日线格式巡检；`weekly_update.sh` 美股周更；`daily_btc_update.sh` + `com.apexstock.daily_btc_update.plist` 全量美股/BTC/MSTR/宏观 FRED 日更与全页面重建）。
 - `tmp/`：策略扫描、验证脚本与中间结果 CSV（`scan_soxl_strategies.py`、`scan_soxl_v2_lowdd.py`、`scan_paired_entry_exit.py`、`scan_exit_conditioned_reentry.py`、`validate_oos_and_tqqq.py`、`improve_bottom_timing.py`、`study_major_exits_and_backtest.py`、`test_cycle_v2_and_hybrid.py`、`test_bottom_filter_and_tp_exits.py`）。
 
 ### 回测防作弊规范（严格因果执行）
@@ -112,28 +112,42 @@
 - **减半锚点**：`2016-07-09`、`2020-05-11`、`2024-04-20`、预计下一轮 `2028-04-10`。
 - **波动率比值指标**：`HV_Ratio = HV20 / HV60`（用于识别恐慌脉冲与冷却拐点）。
 
-### 4.1 已验证的四套 BTC 策略
+### 4.1 已验证的五套 BTC 策略
 
-1. **`BTC_Halv_HV_Combo`（当前默认旗舰：减半窗 + `HV_Ratio` 共振）**
+1. **`BTC_Halv_2Leg_DCA5`（减半前 500 天「坏蛋剧本」二腿杀跌状态机 + 5 日定投 · 新晋旗舰）**
+   - **三幕式“坏蛋剧本”机理**：每轮减半前 `~500` 天（配合极端恐慌 FUD 叙事：`2015` Bitstamp 被盗、`2018` BCH 算力战、`2022` FTX 暴雷、`2026` 量子破解加密炒作）重复同一洗盘结构：**一腿暴跌砸锚点 → 8~12 天静默横盘装死诱多（止损单堆在“一腿前低”下方） → 二腿骤然破前低扫清止损杠杆见底**。
+   - **严格因果状态机（买点窗 `[H-565d ~ H-460d]`，收盘判定、次日 `Open` 成交）**：
+     - `IDLE → LEG1`：`dd30 ≤ -18%` 且（`3日跌幅 ≤ -8%` 或 `HV_Ratio ≥ 1.25`），持续刷新并锁定一腿 `leg1_low`（日内最低）与 `leg1_close_low`（收盘最低）。
+     - `LEG1 → CALM`：连续 **`≥ 5` 天**未再创 `leg1_low` / `leg1_close_low` 新低，确认进入静默横盘台（若超 `25` 天未破位自动过期重置回 `IDLE`）；若 `CALM` 期出现单日 `≤ -2%` 且收破平台前收，标记“平台裂口预警”。
+     - `CALM → LEG2_CONFIRMED`：**`Low < leg1_low` 或 `Close < leg1_close_low`** 即精确锁定第 2 腿启动日，**次日开盘起分 `5` 个交易日每日 `20%` 等额建仓**；若某轮走 V 型反转不走二腿，由标准 `[H-540~-460]` 内 `HV_Ratio < 1.0` 冷却或 `H-490` 自动兜底买入，确保零踏空。
+     - **卖点规则**：与 `BTC_Halv_HV_Combo` 完全一致（`[H+480~+560] HVRatio ≥ 1.30` 或 `H+540` 兜底）。
+   - **4 轮触发检验与成本优势**：精确锁定 `2015-01-13`（5日定投均价 `$202.32` vs `HV_Combo $227.66`, 多买 `+12.5%`）、`2018-12-05`（`$3,550.96` vs `$3,706.82`, `+4.4%`）、`2022-11-21`（`$16,336.36` vs `$16,445.48`, `+0.7%`）及 **`2026-12-03`**（`H-494d`，次日 `12-04` 起分 5 日定投）。
+   - **参数稳健高原**：`calm_min ∈ {4,5,6,7} × leg1_dd ∈ {-15%,-18%,-20%,-22%}` 共 16 组与 `win_lo ∈ [-600,-555]` **全部锁定同一组 4 个信号日**（`15-01-13 / 18-12-05 / 22-11-21 / 26-12-03`）；分批 `3~10` 日均达 `$102.49M~$105.99M`，显著优于单日梭哈（`$92.63M`）。
+2. **`BTC_Halv_HV_Combo`（原默认旗舰：减半窗 + `HV_Ratio` 共振）**
    - **买点区 `[H-540 ~ H-460]`**：先等待近 35 日内出现恐慌脉冲 `HV_Ratio ≥ 1.30`，随后在 `HV_Ratio < 1.0` 冷却时买入（若临近窗口末尾仍未冷却，则 `H-490` 兜底买入）。
    - **卖点区 `[H+480 ~ H+560]`**：在窗口内出现高位脉冲 `HV_Ratio ≥ 1.30` 时主动逃顶（若未出现，则 `H+540` 时间兜底卖出）；其余时间空仓避开熊市。
    - **历史 3 笔全胜明细**：`2015-02-05 @ $227.66 -> 2017-12-12 @ $16,919.80 (+7,324.5%)`、`2018-12-19 @ $3,706.82 -> 2021-11-03 @ $63,254.34 (+1,604.7%)`、`2022-11-30 @ $16,445.48 -> 2025-10-13 @ $115,161.68 (+599.6%)`。
-2. **`BTC_Pure_Halv_500_530`**：固定减半前 `500` 天买入、减半后 `530` 天卖出。
-3. **`BTC_Phase_Halv_SMA150`**：四阶段策略（筑底 `[H-520~-200]` 死拿 + 爬坡 `[H-200~+250]` `SMA150` & `HV≤95%` + 冲顶 `[H+250~+535]` `SMA150×0.95` + 熊市空仓）。
-4. **`BTC_Daily_GAC_10_2_15`**：仅在减半牛市窗 `[H-500~+530]` 内交易，突破日线高斯通道 `GAC(10,2,1.5)` 上轨买入、跌破中轨卖出。
+3. **`BTC_Pure_Halv_500_530`**：固定减半前 `500` 天买入、减半后 `530` 天卖出。
+4. **`BTC_Phase_Halv_SMA150`**：四阶段策略（筑底 `[H-520~-200]` 死拿 + 爬坡 `[H-200~+250]` `SMA150` & `HV≤95%` + 冲顶 `[H+250~+535]` `SMA150×0.95` + 熊市空仓）。
+5. **`BTC_Daily_GAC_10_2_15`**：仅在减半牛市窗 `[H-500~+530]` 内交易，突破日线高斯通道 `GAC(10,2,1.5)` 上轨买入、跌破中轨卖出。
 
-### 4.2 回测指标汇总（`2014-09-17 ~ 2026-11-23`，初始 `$10,000`）
+### 4.2 回测指标汇总（初始 `$10,000`，双边 `0.05%` 费率）
 
-| 策略 | Final ($) | CAGR | MaxDD | Calmar | Trades / WinRate |
+| 策略 | Final ($ · `2015-01-01 ~ 2026-12-04`) | CAGR | MaxDD | Calmar | Trades / WinRate |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| **`BTC_Halv_HV_Combo`** *(默认)* | **`$88,541,225.70`** | **`114.57%`** | `-61.81%` | `1.854` | `3` / **`100.0%`** |
-| `BTC_Pure_Halv_500_530` | `$74,639,941.58` | `111.52%` | `-61.81%` | `1.804` | `3` / `100.0%` |
-| `BTC_Phase_Halv_SMA150` | `$36,710,997.15` | `99.28%` | `-49.59%` | `2.002` | `23` / `52.2%` |
-| `BTC_Daily_GAC_10_2_15` | `$7,275,905.20` | `73.94%` | **`-36.24%`** | **`2.04`** | `37` / `75.7%` |
+| **`BTC_Halv_2Leg_DCA5`** *(二腿洗盘·5日定投)* | **`$103,895,950.31`** | **`117.05%`** | `-61.81%` | **`1.894`** | `4` *(前3全胜 · 第4轮定投中)* |
+| `BTC_Halv_HV_Combo` *(月线图默认)* | `$88,541,225.70` | `114.16%` | `-61.81%` | `1.847` | `3` / **`100.0%`** |
+| `BTC_Pure_Halv_500_530` | `$63,260,127.92` | `108.21%` | `-61.81%` | `1.751` | `4` / `75.0%` |
+| `BTC_Phase_Halv_SMA150` | `$30,307,435.59` | `95.76%` | `-49.59%` | `1.931` | `23` / `52.2%` |
+| `BTC_Daily_GAC_10_2_15` | `$7,275,905.20` | `73.70%` | **`-36.24%`** | **`2.034`** | `37` / `75.7%` |
+| `Buy & Hold (BTC)` | `$1,583,440.56` | `52.87%` | `-83.40%` | `0.634` | `1` / `100.0%` |
+
+*(注：早期 `2014-09-17 ~ 2026-11-23` 基准下 `BTC_Halv_HV_Combo` / `Pure` / `Phase` / `GAC` 分别为 `$88.54M` / `$74.64M` / `$36.71M` / `$7.28M`。)*
 
 ### 4.3 每日自动化与可视化入口
-- **图表生成**：[build_btc_zones.py](tools/build_btc_zones.py) -> [btc_monthly_zones.html](btc_monthly_zones.html)（标识绿色 `买点区 (H-540~-460)`、红色 `卖点区 (H+480~+560)` 及实盘雷达；支持 `--notify-tg`）。
-- **UTC 每日自动更新**：[daily_btc_update.sh](tools/daily_btc_update.sh)（每日 `00:15 UTC` / `09:15 JST` 后自动拉取 `BTC-USD` 与 `MSTR`、重生成图表并推送 Telegram，按 `logs/last_daily_btc_run_utc_date.txt` 去重），由 `~/Library/LaunchAgents/com.apexstock.daily_btc_update.plist`（模板位于 [com.apexstock.daily_btc_update.plist](tools/com.apexstock.daily_btc_update.plist)）每小时唤醒检查。
+- **减半与周期图**：[build_btc_zones.py](tools/build_btc_zones.py) -> [btc_monthly_zones.html](btc_monthly_zones.html)（标识绿色 `买点区 (H-540~-460)`、红色 `卖点区 (H+480~+560)` 及实盘雷达；支持 `--notify-tg`）。
+- **多因子估值带 + 微观哨兵 + 二腿杀跌雷达页**：[build_btc_valuation.py](tools/build_btc_valuation.py) -> [btc_valuation_band.html](btc_valuation_band.html)（含创世幂律×减半×宏观利率通胀条件带、四色 1D/1H 微观哨兵灯及 `BTC_Halv_2Leg_DCA5` 交互式二腿杀跌雷达与用法文档；支持 `--refresh-micro` 自动刷新 Coinbase/OKX/Bybit/Hyperliquid 日线、小时线与 2 年 `1D` 哨兵缓存）。
+- **UTC 每日自动更新**：[daily_btc_update.sh](tools/daily_btc_update.sh)（每日 `00:15 UTC` / `09:15 JST` 后自动拉取 `BTC-USD`、全量 ETF/FRED 与实时微观指标，并重生成包含 [btc_monthly_zones.html](btc_monthly_zones.html) 与 [btc_valuation_band.html](btc_valuation_band.html) 在内的全套页面及推送 Telegram，按 `logs/last_daily_btc_run_utc_date.txt` 去重），由 `~/Library/LaunchAgents/com.apexstock.daily_btc_update.plist`（模板位于 [com.apexstock.daily_btc_update.plist](tools/com.apexstock.daily_btc_update.plist)）每小时唤醒检查。
 
 ---
 

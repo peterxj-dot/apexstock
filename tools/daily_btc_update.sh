@@ -50,6 +50,7 @@ fi
     curl -4 -sL --max-time 20 "https://fred.stlouisfed.org/graph/fredgraph.csv?id=${fred_id}&cosd=2013-01-01" -o "$ROOT/data/FRED_${fred_id}.csv" || true
   done
   "$PYTHON_BIN" "$ROOT/tools/build_btc_zones.py" --notify-tg
+  "$PYTHON_BIN" "$ROOT/tools/build_btc_valuation.py" --refresh-micro || "$PYTHON_BIN" "$ROOT/tools/build_btc_valuation.py"
   "$PYTHON_BIN" "$ROOT/tools/build_mstr_zones.py" --notify-tg
   "$PYTHON_BIN" "$ROOT/tools/build_soxl_zones.py"
   "$PYTHON_BIN" "$ROOT/tools/build_tqqq_zones.py"
